@@ -1,0 +1,43 @@
+# macOS
+.DS_Store
+
+# Frontend
+node_modules/
+dist/
+.vite/
+coverage/
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Java and Maven
+target/
+*.class
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# IDE
+.idea/
+.vscode/
+
+# Logs
+*.log
+logs/
+
+# AI models and local storage
+*.gguf
+*.safetensors
+*.onnx
+*.pt
+*.pth
+qdrant_storage/
+ollama_models/
