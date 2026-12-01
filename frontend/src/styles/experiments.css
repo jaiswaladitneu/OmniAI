@@ -1,0 +1,976 @@
+/* =========================================
+   EXPERIMENTS PAGE
+========================================= */
+
+.experiments-page {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  min-width: 0;
+}
+
+/* =========================================
+   DASHBOARD SUMMARY CARDS
+========================================= */
+
+.experiments-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.experiments-summary-card {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 20px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+}
+
+.experiments-summary-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 46px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  background: var(--accent-light);
+  color: var(--accent);
+}
+
+.experiments-summary-content {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.experiments-summary-content span {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.experiments-summary-content strong {
+  font-size: 26px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+/* =========================================
+   MAIN DASHBOARD LAYOUT
+========================================= */
+
+.experiments-main-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+
+/* =========================================
+   COMMON BENCHMARK PANEL
+========================================= */
+
+.benchmark-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+  padding: 24px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+}
+
+.benchmark-panel-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-primary);
+}
+
+.benchmark-panel-heading svg {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.benchmark-panel-heading h3 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+/* =========================================
+   CONFIGURATION FIELDS
+========================================= */
+
+.benchmark-field {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+}
+
+.benchmark-field label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.benchmark-field input:not([type="range"]),
+.benchmark-field textarea,
+.benchmark-field select {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 11px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  outline: none;
+  transition: border-color 0.2s;
+}
+
+.benchmark-field input:focus,
+.benchmark-field textarea:focus,
+.benchmark-field select:focus {
+  border-color: var(--accent);
+}
+
+.benchmark-field textarea {
+  resize: vertical;
+  min-height: 75px;
+  line-height: 1.5;
+}
+
+.benchmark-field input[type="range"] {
+  width: 100%;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.benchmark-field-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.benchmark-config-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+/* =========================================
+   QUANTIZATION SELECTION
+========================================= */
+
+.benchmark-quantizations {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.benchmark-quantization {
+  padding: 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.benchmark-quantization:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.benchmark-quantization.selected {
+  background: var(--accent-light);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* =========================================
+   BENCHMARK PROMPTS
+========================================= */
+
+.benchmark-prompt-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.benchmark-prompt-row textarea {
+  flex: 1;
+  min-width: 0;
+}
+
+.benchmark-add-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 9px;
+  background: transparent;
+  color: var(--accent);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.benchmark-remove-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  background: transparent;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  color: var(--error);
+  cursor: pointer;
+}
+
+.benchmark-remove-button:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+/* =========================================
+   BENCHMARK WORKLOAD SUMMARY
+========================================= */
+
+.benchmark-run-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  padding: 16px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+}
+
+.benchmark-run-summary > div {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  text-align: center;
+}
+
+.benchmark-run-summary span {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.benchmark-run-summary strong {
+  font-size: 23px;
+  color: var(--text-primary);
+}
+
+/* =========================================
+   ACTION BUTTONS
+========================================= */
+
+.benchmark-start-button,
+.benchmark-cancel-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  width: 100%;
+  padding: 12px 16px;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.2s;
+}
+
+.benchmark-start-button {
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  color: #ffffff;
+}
+
+.benchmark-cancel-button {
+  background: transparent;
+  border: 1px solid var(--error);
+  color: var(--error);
+}
+
+.benchmark-start-button:hover:not(:disabled),
+.benchmark-cancel-button:hover:not(:disabled) {
+  opacity: 0.85;
+}
+
+.benchmark-panel button:disabled,
+.benchmark-panel input:disabled,
+.benchmark-panel textarea:disabled,
+.benchmark-panel select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* =========================================
+   EMPTY STATES
+========================================= */
+
+.benchmark-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 190px;
+  padding: 24px;
+  text-align: center;
+}
+
+.benchmark-empty-state svg {
+  color: var(--text-secondary);
+  opacity: 0.6;
+}
+
+.benchmark-empty-state h4 {
+  margin: 0;
+  font-size: 15px;
+  color: var(--text-primary);
+}
+
+.benchmark-empty-state p {
+  max-width: 320px;
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+}
+
+/* =========================================
+   BENCHMARK STATUS
+========================================= */
+
+.benchmark-status {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: 7px;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.benchmark-status.running,
+.benchmark-status.pending {
+  color: var(--accent);
+  background: var(--accent-light);
+}
+
+.benchmark-status.completed {
+  color: var(--success);
+}
+
+.benchmark-status.failed {
+  color: var(--error);
+}
+
+.benchmark-status.cancelled {
+  color: var(--warning);
+}
+
+.benchmark-spinner {
+  animation: benchmark-spin 1s linear infinite;
+}
+
+@keyframes benchmark-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* =========================================
+   PROGRESS BAR
+========================================= */
+
+.benchmark-progress-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.benchmark-progress-track {
+  width: 100%;
+  height: 10px;
+  overflow: hidden;
+  background: var(--bg-hover);
+  border-radius: 20px;
+}
+
+.benchmark-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 20px;
+  transition: width 0.4s ease;
+}
+
+.benchmark-progress-fill.completed {
+  background: var(--success);
+}
+
+.benchmark-progress-fill.failed {
+  background: var(--error);
+}
+
+.benchmark-progress-fill.cancelled {
+  background: var(--warning);
+}
+
+.benchmark-progress-caption {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+/* =========================================
+   PROGRESS STATISTICS
+========================================= */
+
+.benchmark-progress-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.benchmark-progress-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+}
+
+.benchmark-progress-stat span {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.benchmark-progress-stat strong {
+  font-size: 20px;
+  color: var(--text-primary);
+}
+
+/* =========================================
+   CURRENT EXECUTION DETAILS
+========================================= */
+
+.benchmark-current-run {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+}
+
+.benchmark-current-run h4 {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text-primary);
+}
+
+.benchmark-detail-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.benchmark-detail-row span {
+  color: var(--text-secondary);
+}
+
+.benchmark-detail-row strong {
+  color: var(--text-primary);
+}
+
+.benchmark-current-prompt {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.benchmark-current-prompt span {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.benchmark-current-prompt p {
+  margin: 0;
+  padding: 12px;
+  background: var(--bg-primary);
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+/* =========================================
+   INFORMATION AND ERROR MESSAGES
+========================================= */
+
+.benchmark-info,
+.benchmark-error,
+.benchmark-success {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 12px 14px;
+  border-radius: 7px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.benchmark-info {
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+}
+
+.benchmark-error {
+  background: rgba(239, 68, 68, 0.08);
+  border: 1px solid var(--error);
+  color: var(--error);
+}
+
+.benchmark-success {
+  background: rgba(34, 197, 94, 0.08);
+  border: 1px solid var(--success);
+  color: var(--success);
+}
+
+.benchmark-info svg,
+.benchmark-success svg {
+  flex-shrink: 0;
+}
+
+/* =========================================
+   SELECTED EXPERIMENT
+========================================= */
+
+.experiments-selected {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 18px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-primary);
+}
+
+.experiments-selected span {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.experiments-selected strong {
+  font-size: 14px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+/* =========================================
+   PERFORMANCE HIGHLIGHTS
+========================================= */
+
+.benchmark-result-highlights {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.benchmark-highlight-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 20px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+}
+
+.benchmark-highlight-card svg {
+  color: #d4a017;
+}
+
+.benchmark-highlight-card span {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.benchmark-highlight-card strong {
+  font-size: 26px;
+  color: var(--text-primary);
+}
+
+.benchmark-highlight-card small {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+/* =========================================
+   BENCHMARK TABLES
+========================================= */
+
+.benchmark-table-wrapper {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+}
+
+.benchmark-results-table,
+.benchmark-history-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 13px;
+}
+
+.benchmark-results-table {
+  min-width: 580px;
+}
+
+.benchmark-history-table {
+  min-width: 800px;
+}
+
+.benchmark-results-table thead,
+.benchmark-history-table thead {
+  background: var(--bg-secondary);
+}
+
+.benchmark-results-table th,
+.benchmark-results-table td,
+.benchmark-history-table th,
+.benchmark-history-table td {
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border-color);
+  color: var(--text-primary);
+}
+
+.benchmark-results-table thead th,
+.benchmark-history-table thead th {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.benchmark-results-table tbody th {
+  font-weight: 500;
+}
+
+.benchmark-results-table td {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.benchmark-results-table th small {
+  display: block;
+  margin-top: 4px;
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+
+.benchmark-results-table tbody tr:hover,
+.benchmark-history-table tbody tr:hover {
+  background: var(--bg-hover);
+}
+
+.benchmark-results-table tbody tr:last-child > *,
+.benchmark-history-table tbody tr:last-child > * {
+  border-bottom: none;
+}
+
+/* =========================================
+   PERFORMANCE CHARTS
+========================================= */
+
+.benchmark-charts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+
+.benchmark-chart-card {
+  min-width: 0;
+  padding: 18px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+}
+
+.benchmark-chart-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 16px;
+}
+
+.benchmark-chart-heading h4 {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text-primary);
+}
+
+.benchmark-chart-heading p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.benchmark-chart-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 20px;
+}
+
+.benchmark-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.benchmark-legend-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+}
+
+.benchmark-chart-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 260px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+/* =========================================
+   EXPERIMENT HISTORY
+========================================= */
+
+.benchmark-history-count {
+  margin-left: auto;
+  padding: 4px 9px;
+  background: var(--bg-secondary);
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.benchmark-history-name {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 180px;
+  overflow-wrap: anywhere;
+}
+
+.benchmark-history-name strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.benchmark-history-name small {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.benchmark-history-models {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.benchmark-model-tag {
+  padding: 4px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.benchmark-model-tag.fp16 {
+  background: rgba(100, 116, 139, 0.12);
+  color: #64748b;
+}
+
+.benchmark-model-tag.int8 {
+  background: rgba(59, 130, 246, 0.12);
+  color: #3b82f6;
+}
+
+.benchmark-model-tag.int4 {
+  background: rgba(22, 163, 74, 0.12);
+  color: #16a34a;
+}
+
+.benchmark-history-status {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.benchmark-history-status.completed {
+  color: var(--success);
+}
+
+.benchmark-history-status.running,
+.benchmark-history-status.pending {
+  color: var(--accent);
+}
+
+.benchmark-history-status.failed {
+  color: var(--error);
+}
+
+.benchmark-history-status.cancelled {
+  color: var(--warning);
+}
+
+.benchmark-history-duration {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.benchmark-history-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.benchmark-view-button,
+.benchmark-delete-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.benchmark-view-button {
+  color: var(--accent);
+}
+
+.benchmark-delete-button {
+  color: var(--error);
+}
+
+.benchmark-view-button:hover,
+.benchmark-delete-button:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.benchmark-history-table tr.selected {
+  background: var(--accent-light);
+}
+
+/* =========================================
+   ACCESSIBILITY
+========================================= */
+
+.benchmark-panel button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .benchmark-spinner {
+    animation: none;
+  }
+
+  .benchmark-progress-fill {
+    transition: none;
+  }
+}
+
+/* =========================================
+   RESPONSIVE LAYOUT
+========================================= */
+
+@media (max-width: 1200px) {
+  .experiments-summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 1000px) {
+  .experiments-main-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 768px) {
+  .benchmark-charts-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .benchmark-panel {
+    padding: 16px;
+  }
+
+  .experiments-page {
+    gap: 16px;
+  }
+}
+
+@media (max-width: 480px) {
+  .experiments-summary-grid,
+  .benchmark-result-highlights,
+  .benchmark-config-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .benchmark-run-summary {
+    gap: 6px;
+    padding: 12px 6px;
+  }
+
+  .benchmark-run-summary strong {
+    font-size: 19px;
+  }
+
+  .benchmark-progress-stat {
+    padding: 12px;
+  }
+}
