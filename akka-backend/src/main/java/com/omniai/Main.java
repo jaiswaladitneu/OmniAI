@@ -1,7 +1,4 @@
 package com.omniai;
-import com.omniai.api.ChatRoutes;
-import com.omniai.api.HealthRoutes;
-import com.omniai.api.MetricsRoutes; // New import
 
 import akka.actor.typed.ActorRef;
 import akka.actor.typed.ActorSystem;
@@ -14,20 +11,27 @@ import akka.cluster.typed.SingletonActor;
 import akka.http.javadsl.Http;
 import akka.http.javadsl.server.Route;
 import akka.http.javadsl.server.Directives;
-
-import com.omniai.actors.CoordinatorActor;
-import com.omniai.api.ChatRoutes;
-import com.omniai.api.HealthRoutes;
-import com.omniai.api.ClusterRoutes;
-
 import akka.http.javadsl.model.StatusCodes;
 import akka.http.javadsl.model.headers.RawHeader;
+
+import com.omniai.actors.CoordinatorActor;
+import com.omniai.actors.BenchmarkCoordinatorActor;
+
+import com.omniai.api.ChatRoutes;
+import com.omniai.api.HealthRoutes;
+import com.omniai.api.MetricsRoutes;
+import com.omniai.api.ClusterRoutes;
+import com.omniai.api.BenchmarkRoutes;
+
+import com.omniai.services.PythonBenchmarkClient;
+
 import java.util.List;
 
 public class Main {
 
     public static void main(String[] args) {
 
+        // Initialize Akka ActorSystem
         ActorSystem<Void> system =
             ActorSystem.create(
                 Behaviors.empty(),
@@ -35,6 +39,8 @@ public class Main {
             );
 
         Cluster cluster = Cluster.get(system);
+
+        var config = system.settings().config();
 
         system.log().info(
             "OmniAI Akka ActorSystem started"
@@ -48,6 +54,7 @@ public class Main {
         ClusterSingleton singleton =
             ClusterSingleton.get(system);
 
+        // Existing inference coordinator
         ActorRef<CoordinatorActor.Command> coordinator =
             singleton.init(
                 SingletonActor.of(
@@ -56,25 +63,55 @@ public class Main {
                 )
             );
 
+        // Initialize Python benchmark client
+        PythonBenchmarkClient benchmarkClient =
+            new PythonBenchmarkClient(
+                config.getString("omniai.python.base-url"),
+                config.getInt("omniai.python.timeout-seconds")
+            );
+
+        // Initialize benchmark coordinator as a cluster singleton
+        ActorRef<BenchmarkCoordinatorActor.Command>
+            benchmarkCoordinator =
+                singleton.init(
+                    SingletonActor.of(
+                        BenchmarkCoordinatorActor.create(
+                            benchmarkClient
+                        ),
+                        "omniai-benchmark-coordinator"
+                    )
+                );
+
+        // Existing REST routes
         ChatRoutes chatRoutes =
             new ChatRoutes(system, coordinator);
 
         HealthRoutes healthRoutes =
             new HealthRoutes();
-        
+
         MetricsRoutes metricsRoutes =
-        new MetricsRoutes(system, coordinator);
+            new MetricsRoutes(system, coordinator);
 
-    ClusterRoutes clusterRoutes =
-        new ClusterRoutes(system);
+        ClusterRoutes clusterRoutes =
+            new ClusterRoutes(system);
 
-    Route apiRoutes = Directives.concat(
-        healthRoutes.routes(),
-        chatRoutes.routes(),
-        metricsRoutes.routes(),
-        clusterRoutes.routes()
-    );
+        // New benchmark REST routes
+        BenchmarkRoutes benchmarkRoutes =
+            new BenchmarkRoutes(
+                system,
+                benchmarkCoordinator
+            );
 
+        // Register all REST APIs
+        Route apiRoutes = Directives.concat(
+            healthRoutes.routes(),
+            chatRoutes.routes(),
+            metricsRoutes.routes(),
+            clusterRoutes.routes(),
+            benchmarkRoutes.routes()
+        );
+
+        // Configure CORS for React frontend
         Route routes = Directives.respondWithHeaders(
             List.of(
                 RawHeader.create(
@@ -83,7 +120,7 @@ public class Main {
                 ),
                 RawHeader.create(
                     "Access-Control-Allow-Methods",
-                    "GET, POST, OPTIONS"
+                    "GET, POST, DELETE, OPTIONS"
                 ),
                 RawHeader.create(
                     "Access-Control-Allow-Headers",
@@ -98,8 +135,6 @@ public class Main {
             )
         );
 
-        var config = system.settings().config();
-
         String host = config.getString(
             "omniai.http.host"
         );
@@ -108,6 +143,7 @@ public class Main {
             "omniai.http.port"
         );
 
+        // Start Akka HTTP server
         Http.get(system)
             .newServerAt(host, port)
             .bind(routes)

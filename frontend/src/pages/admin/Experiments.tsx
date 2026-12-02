@@ -1,5 +1,5 @@
-// Import React state management
-import { useState } from "react";
+// Import React hooks
+import { useEffect, useRef, useState } from "react";
 
 // Import dashboard icons
 import {
@@ -22,31 +22,52 @@ import type {
   BenchmarkExperiment,
 } from "../../types/benchmark";
 
-// Import experiment dashboard styles
+// Import backend API functions
+import {
+  startBenchmark,
+  listBenchmarks,
+  cancelBenchmark,
+  deleteBenchmark,
+} from "../../services/benchmarkService";
+
+// Import dashboard styles
 import "../../styles/experiments.css";
 
-// Define the experiments dashboard
 export default function Experiments() {
 
   // Store benchmark experiments
   const [experiments, setExperiments] =
     useState<BenchmarkExperiment[]>([]);
 
-  // Store the currently selected experiment ID
+  // Store selected experiment ID
   const [selectedId, setSelectedId] =
     useState<string | null>(null);
 
-  // Store dashboard error messages
+  // Store dashboard errors
   const [error, setError] =
     useState<string | null>(null);
 
-  // Find the currently selected experiment
+  // Track initial loading
+  const [isLoading, setIsLoading] =
+    useState(true);
+
+  // Track benchmark start request
+  const [isStarting, setIsStarting] =
+    useState(false);
+
+  // Prevent overlapping mutations and polling
+  const mutationInProgress = useRef(false);
+
+  // Invalidate outdated polling responses
+  const revision = useRef(0);
+
+  // Find selected experiment
   const selectedExperiment =
     experiments.find(
       (experiment) => experiment.id === selectedId
     ) ?? null;
 
-  // Find the currently active experiment
+  // Find active experiment
   const activeExperiment =
     experiments.find(
       (experiment) =>
@@ -55,7 +76,106 @@ export default function Experiments() {
     ) ?? null;
 
   // Determine whether a benchmark is running
-  const isRunning = activeExperiment !== null;
+  const isRunning =
+    activeExperiment !== null || isStarting;
+
+  // Load experiment history and poll backend
+  useEffect(() => {
+
+    let disposed = false;
+
+    let timer: ReturnType<typeof setTimeout>;
+
+    const refreshExperiments = async () => {
+
+      const currentRevision = revision.current;
+
+      try {
+
+        // Avoid polling during start, cancel or delete
+        if (mutationInProgress.current) return;
+
+        // Fetch actual experiments from Akka
+        const data = await listBenchmarks();
+
+        // Ignore stale responses
+        if (
+          disposed ||
+          currentRevision !== revision.current
+        ) {
+          return;
+        }
+
+        setExperiments(data);
+
+        // Select active or latest experiment
+        // when no valid selection exists
+        setSelectedId((previous) => {
+
+          if (
+            previous &&
+            data.some((item) => item.id === previous)
+          ) {
+            return previous;
+          }
+
+          const active = data.find(
+            (item) =>
+              item.status === "running" ||
+              item.status === "pending"
+          );
+
+          if (active) return active.id;
+
+          const latest = [...data].sort(
+            (a, b) =>
+              new Date(b.createdAt).getTime() -
+              new Date(a.createdAt).getTime()
+          )[0];
+
+          return latest?.id ?? null;
+        });
+
+      } catch (err) {
+
+        if (
+          !disposed &&
+          currentRevision === revision.current
+        ) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Failed to retrieve benchmark experiments."
+          );
+        }
+
+      } finally {
+
+        if (!disposed) {
+
+          setIsLoading(false);
+
+          // Schedule next poll after current request finishes
+          timer = setTimeout(
+            refreshExperiments,
+            2000
+          );
+        }
+      }
+    };
+
+    // Load experiments immediately
+    void refreshExperiments();
+
+    // Clean up when leaving the page
+    return () => {
+
+      disposed = true;
+
+      clearTimeout(timer);
+    };
+
+  }, []);
 
   // Count completed experiments
   const completedExperiments = experiments.filter(
@@ -75,56 +195,123 @@ export default function Experiments() {
     0
   );
 
-  // Handle benchmark execution
-  const handleStart = (
+  // Start a benchmark through Akka
+  const handleStart = async (
     config: BenchmarkConfig
   ) => {
 
-    // Prevent simultaneous benchmark execution
-    if (isRunning) return;
+    if (
+      isRunning ||
+      isLoading ||
+      mutationInProgress.current
+    ) return;
 
-    // Clear previous errors
+    mutationInProgress.current = true;
+    revision.current += 1;
+
+    setError(null);
+    setIsStarting(true);
+
+    try {
+
+      // Send configuration to backend
+      const experiment =
+        await startBenchmark(config);
+
+      // Add experiment to local dashboard state
+      setExperiments((previous) => [
+        experiment,
+        ...previous.filter(
+          (item) => item.id !== experiment.id
+        ),
+      ]);
+
+      // Automatically select new experiment
+      setSelectedId(experiment.id);
+
+    } catch (err) {
+
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Failed to start benchmark."
+      );
+
+    } finally {
+
+      setIsStarting(false);
+      mutationInProgress.current = false;
+    }
+  };
+
+  // Request benchmark cancellation
+  const handleCancel = async () => {
+
+    if (
+      !activeExperiment ||
+      mutationInProgress.current
+    ) return;
+
+    mutationInProgress.current = true;
+    revision.current += 1;
+
     setError(null);
 
-    // Log the validated configuration during development
-    console.info(
-      "Benchmark configuration:",
-      config
-    );
+    try {
 
-    // Backend execution will be connected later
-    setError(
-      "Benchmark execution is not connected yet. " +
-      "The configuration is valid."
-    );
+      const reply = await cancelBenchmark(
+        activeExperiment.id
+      );
+
+      if (!reply.success) {
+        throw new Error(
+          reply.error ?? "Cancellation failed."
+        );
+      }
+
+      const updatedExperiment = reply.experiment;
+
+      // Update experiment with backend response
+      if (updatedExperiment) {
+
+        setExperiments((previous) =>
+          previous.map((item) =>
+            item.id === updatedExperiment.id
+              ? updatedExperiment
+              : item
+          )
+        );
+      }
+
+      // Polling will retrieve final cancelled status
+      // after the current inference request finishes
+
+    } catch (err) {
+
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Failed to cancel benchmark."
+      );
+
+    } finally {
+
+      mutationInProgress.current = false;
+    }
   };
 
-  // Handle benchmark cancellation
-  const handleCancel = () => {
-
-    // Check whether an active experiment exists
-    if (!activeExperiment) return;
-
-    // Backend cancellation will be connected later
-    setError(
-      "Backend cancellation is not connected yet."
-    );
-  };
-
-  // Select an experiment from history
+  // Select experiment from history
   const handleSelect = (id: string) => {
 
-    // Update the selected experiment
     setSelectedId(id);
-
-    // Clear previous errors
     setError(null);
   };
 
-  // Delete an experiment from local state
-  const handleDelete = (id: string) => {
+  // Delete experiment through backend API
+  const handleDelete = async (id: string) => {
 
-    // Find the requested experiment
+    if (mutationInProgress.current) return;
+
     const experiment = experiments.find(
       (item) => item.id === id
     );
@@ -134,24 +321,51 @@ export default function Experiments() {
       !experiment ||
       experiment.status === "running" ||
       experiment.status === "pending"
-    ) {
-      return;
+    ) return;
+
+    mutationInProgress.current = true;
+    revision.current += 1;
+
+    setError(null);
+
+    try {
+
+      // Delete experiment from Akka backend
+      const reply = await deleteBenchmark(id);
+
+      if (!reply.success) {
+        throw new Error(
+          reply.error ?? "Deletion failed."
+        );
+      }
+
+      // Remove experiment from dashboard
+      setExperiments((previous) =>
+        previous.filter(
+          (item) => item.id !== id
+        )
+      );
+
+      // Clear selection if deleted
+      setSelectedId((previous) =>
+        previous === id ? null : previous
+      );
+
+    } catch (err) {
+
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Failed to delete benchmark."
+      );
+
+    } finally {
+
+      mutationInProgress.current = false;
     }
-
-    // Remove the selected experiment
-    setExperiments((previous) =>
-      previous.filter(
-        (item) => item.id !== id
-      )
-    );
-
-    // Clear selection if the selected experiment was deleted
-    setSelectedId((previous) =>
-      previous === id ? null : previous
-    );
   };
 
-  // Define dashboard summary cards
+  // Dashboard summary cards
   const summaryCards = [
     {
       label: "Total Experiments",
@@ -175,7 +389,6 @@ export default function Experiments() {
     },
   ];
 
-  // Render the experiments dashboard
   return (
     <div className="experiments-page">
 
@@ -196,7 +409,6 @@ export default function Experiments() {
 
         {summaryCards.map((card) => {
 
-          // Retrieve the icon component
           const Icon = card.icon;
 
           return (
@@ -223,6 +435,13 @@ export default function Experiments() {
 
       </div>
 
+      {/* Initial loading message */}
+      {isLoading && (
+        <p role="status">
+          Loading benchmark experiments...
+        </p>
+      )}
+
       {/* Display dashboard errors */}
       {error && (
         <div
@@ -236,13 +455,11 @@ export default function Experiments() {
       {/* Configuration and execution progress */}
       <div className="experiments-main-grid">
 
-        {/* Benchmark configuration */}
         <BenchmarkConfiguration
           onStart={handleStart}
-          isRunning={isRunning}
+          isRunning={isRunning || isLoading}
         />
 
-        {/* Active benchmark progress */}
         <BenchmarkProgress
           progress={
             activeExperiment?.progress ??
@@ -254,7 +471,7 @@ export default function Experiments() {
 
       </div>
 
-      {/* Display selected experiment information */}
+      {/* Display selected experiment */}
       {selectedExperiment && (
         <div className="experiments-selected">
 
@@ -267,21 +484,21 @@ export default function Experiments() {
         </div>
       )}
 
-      {/* Benchmark comparison table */}
+      {/* Actual benchmark comparison results */}
       <BenchmarkResults
         summaries={
           selectedExperiment?.summaries ?? []
         }
       />
 
-      {/* Benchmark performance charts */}
+      {/* Actual benchmark performance charts */}
       <BenchmarkCharts
         summaries={
           selectedExperiment?.summaries ?? []
         }
       />
 
-      {/* Previous experiment records */}
+      {/* Backend experiment history */}
       <BenchmarkHistory
         experiments={experiments}
         selectedId={selectedId}
