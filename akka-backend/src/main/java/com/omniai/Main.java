@@ -3,7 +3,7 @@ package com.omniai;
 import akka.actor.typed.ActorRef;
 import akka.actor.typed.ActorSystem;
 import akka.actor.typed.javadsl.Behaviors;
-
+import akka.actor.typed.DispatcherSelector;
 import akka.cluster.typed.Cluster;
 import akka.cluster.typed.ClusterSingleton;
 import akka.cluster.typed.SingletonActor;
@@ -20,6 +20,8 @@ import com.omniai.actors.BenchmarkCoordinatorActor;
 import com.omniai.api.ChatRoutes;
 import com.omniai.api.HealthRoutes;
 import com.omniai.api.MetricsRoutes;
+import com.omniai.database.DatabaseManager;
+import com.omniai.repository.BenchmarkRepository;
 import com.omniai.api.ClusterRoutes;
 import com.omniai.api.BenchmarkRoutes;
 
@@ -41,6 +43,33 @@ public class Main {
         Cluster cluster = Cluster.get(system);
 
         var config = system.settings().config();
+
+                // Initialize persistent benchmark storage
+        DatabaseManager databaseManager = new DatabaseManager(
+                config.getString("omniai.database.url")
+        );
+
+        try {
+            databaseManager.initialize();
+
+            system.log().info(
+                    "SQLite database initialized successfully"
+            );
+
+        } catch (Exception exception) {
+
+            system.log().error(
+                    "Failed to initialize SQLite database",
+                    exception
+            );
+
+            system.terminate();
+            return;
+        }
+
+        // Create benchmark repository
+        BenchmarkRepository benchmarkRepository =
+                new BenchmarkRepository(databaseManager);
 
         system.log().info(
             "OmniAI Akka ActorSystem started"
@@ -76,7 +105,8 @@ public class Main {
                 singleton.init(
                     SingletonActor.of(
                         BenchmarkCoordinatorActor.create(
-                            benchmarkClient
+                            benchmarkClient,
+                            benchmarkRepository
                         ),
                         "omniai-benchmark-coordinator"
                     )

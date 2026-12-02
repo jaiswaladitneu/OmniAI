@@ -8,6 +8,7 @@ import akka.actor.typed.javadsl.Behaviors;
 import akka.actor.typed.javadsl.Receive;
 
 import com.omniai.models.BenchmarkModels.*;
+import com.omniai.repository.BenchmarkRepository;
 import com.omniai.services.PythonBenchmarkClient;
 import com.omniai.utils.BenchmarkMetricsAggregator;
 
@@ -81,6 +82,7 @@ public class BenchmarkCoordinatorActor
 
     private String activeBenchmarkId;
     private final PythonBenchmarkClient pythonClient;
+    private final BenchmarkRepository repository;
 
     private Map<String, Double> modelSizes = Map.of();
 
@@ -98,24 +100,50 @@ public class BenchmarkCoordinatorActor
     private boolean cancellationRequested;
 
     public static Behavior<Command> create(
-        PythonBenchmarkClient pythonClient
+        PythonBenchmarkClient pythonClient,
+        BenchmarkRepository repository
     ) {
 
         return Behaviors.setup(context ->
             new BenchmarkCoordinatorActor(
                 context,
-                pythonClient
+                pythonClient,
+                repository
             )
         );
     }
 
     private BenchmarkCoordinatorActor(
         ActorContext<Command> context,
-        PythonBenchmarkClient pythonClient
+        PythonBenchmarkClient pythonClient,
+        BenchmarkRepository repository
     ) {
 
         super(context);
         this.pythonClient = pythonClient;
+        this.repository = repository;
+        // Recover durable history before accepting commands.
+        try {
+            for (BenchmarkExperiment saved : repository.findAll()) {
+                if ("running".equals(saved.status()) || "pending".equals(saved.status())) {
+                    int count = saved.runs().size();
+                    int total = saved.config().totalRuns();
+                    long elapsed = saved.progress() == null ? 0L : saved.progress().elapsedMs();
+                    BenchmarkProgress progress = new BenchmarkProgress(
+                        saved.id(), "failed", total, count, null, null, null,
+                        total == 0 ? 0.0 : count * 100.0 / total, elapsed);
+                    saved = new BenchmarkExperiment(saved.id(), saved.config(), "failed",
+                        saved.runs(), BenchmarkMetricsAggregator.generateSummaries(
+                            saved.runs(), saved.config().quantizations(), Map.of()),
+                        progress, saved.createdAt(), Instant.now().toString(), elapsed,
+                        "Benchmark interrupted by backend restart");
+                    repository.saveExperiment(saved);
+                }
+                experiments.put(saved.id(), saved);
+            }
+        } catch (Exception error) {
+            throw new IllegalStateException("Cannot recover benchmark history", error);
+        }
         worker = context.spawn(
             BenchmarkWorkerActor.create(pythonClient),
             "benchmark-worker"
@@ -259,10 +287,16 @@ public class BenchmarkCoordinatorActor
                 null
             );
 
-        experiments.put(
-            activeBenchmarkId,
-            experiment
-        );
+        try {
+            repository.saveExperiment(experiment);
+        } catch (Exception error) {
+            getContext().getLog().error("Cannot save new benchmark", error);
+            pendingRuns.clear();
+            activeBenchmarkId = null;
+            message.replyTo().tell(new BenchmarkReply(false, null, "Database save failed"));
+            return this;
+        }
+        experiments.put(activeBenchmarkId, experiment);
 
         message.replyTo().tell(
             new BenchmarkReply(
@@ -395,6 +429,10 @@ public class BenchmarkCoordinatorActor
             experiments.get(activeBenchmarkId);
 
         updateProgress(experiment, "running");
+
+        if (!persistActive()) {
+            return;
+        }
 
         worker.tell(
             new BenchmarkWorkerActor.ExecuteRun(
@@ -589,6 +627,10 @@ public class BenchmarkCoordinatorActor
             completed
         );
 
+        if (!persistActive()) {
+            return;
+        }
+
         getContext().getLog().info(
             "Benchmark {} finished with status {}",
             activeBenchmarkId,
@@ -600,6 +642,36 @@ public class BenchmarkCoordinatorActor
         activeBenchmarkId = null;
 
         cancellationRequested = false;
+    }
+
+    // Runs on the coordinator's dedicated blocking dispatcher.
+    // Never schedule another inference after a failed checkpoint.
+    private boolean persistActive() {
+        BenchmarkExperiment snapshot = experiments.get(activeBenchmarkId);
+        try {
+            repository.saveExperiment(snapshot);
+            return true;
+        } catch (Exception error) {
+            getContext().getLog().error("Benchmark checkpoint failed", error);
+            currentRun = null;
+            updateProgress(snapshot, "failed");
+            BenchmarkExperiment failed = experiments.get(activeBenchmarkId);
+            failed = new BenchmarkExperiment(failed.id(), failed.config(), "failed",
+                failed.runs(), BenchmarkMetricsAggregator.generateSummaries(
+                    failed.runs(), failed.config().quantizations(), modelSizes),
+                failed.progress(), failed.createdAt(), Instant.now().toString(),
+                elapsedMs(), "Database checkpoint failed; latest results may not be durable");
+            experiments.put(failed.id(), failed);
+            try {
+                repository.saveExperiment(failed);
+            } catch (Exception retryError) {
+                getContext().getLog().error("Failed to persist failure status", retryError);
+            }
+            pendingRuns.clear();
+            activeBenchmarkId = null;
+            cancellationRequested = false;
+            return false;
+        }
     }
 
     // Retrieve one experiment
@@ -707,8 +779,20 @@ public class BenchmarkCoordinatorActor
             return this;
         }
 
-        BenchmarkExperiment removed =
-            experiments.remove(message.benchmarkId());
+        BenchmarkExperiment removed = experiments.get(message.benchmarkId());
+        if (removed != null) {
+            try {
+                if (!repository.deleteExperiment(message.benchmarkId())) {
+                    message.replyTo().tell(new BenchmarkReply(false, null, "Database record not found"));
+                    return this;
+                }
+                experiments.remove(message.benchmarkId());
+            } catch (Exception error) {
+                getContext().getLog().error("Cannot delete benchmark", error);
+                message.replyTo().tell(new BenchmarkReply(false, null, "Database deletion failed"));
+                return this;
+            }
+        }
 
         message.replyTo().tell(
             new BenchmarkReply(

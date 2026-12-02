@@ -4,3 +4,11 @@ target/
 .idea/
 .DS_Store
 .env
+akka-backend/data/
+# Local SQLite database
+/data/
+
+# SQLite database files
+*.db
+*.db-wal
+*.db-shm
