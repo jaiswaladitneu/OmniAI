@@ -110,6 +110,13 @@ public class Main {
                         ),
                         "omniai-benchmark-coordinator"
                     )
+                    // Run blocking SQLite calls on the dedicated
+                    // dispatcher instead of Akka's default one
+                    .withProps(
+                        DispatcherSelector.fromConfig(
+                            "omniai-database-dispatcher"
+                        )
+                    )
                 );
 
         // Existing REST routes

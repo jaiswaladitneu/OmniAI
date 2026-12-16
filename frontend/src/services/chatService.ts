@@ -3,7 +3,6 @@ import axios from "axios";
 
 // Import frontend data types
 import type {
-  Message,
   ModelConfig
 } from "../types/playground";
 
@@ -121,7 +120,8 @@ export type StreamEvent =
 
 // Existing non-streaming inference method
 export async function sendChatMessage(
-  messages: Message[],
+  sessionId: string,
+  content: string,
   config: ModelConfig
 ): Promise<ChatAPIResponse> {
 
@@ -130,11 +130,11 @@ export async function sendChatMessage(
     "/api/v1/chat",
     {
 
-      // Convert frontend messages into API format
-      messages: messages.map((message) => ({
-        role: message.role,
-        content: message.content
-      })),
+      // Akka keeps the history for this session
+      sessionId,
+
+      // Only the newest user message is sent
+      message: content,
 
       // Send selected quantization
       quantization: config.quantization,
@@ -154,8 +154,11 @@ export async function sendChatMessage(
 // NEW: Streaming inference method
 export async function streamChatMessage(
 
-  // Conversation history
-  messages: Message[],
+  // Chat session identifier (history is held by Akka)
+  sessionId: string,
+
+  // Newest user message
+  content: string,
 
   // Selected inference configuration
   config: ModelConfig,
@@ -185,11 +188,8 @@ export async function streamChatMessage(
       // Convert request payload into JSON
       body: JSON.stringify({
 
-        // Convert conversation history
-        messages: messages.map((message) => ({
-          role: message.role,
-          content: message.content
-        })),
+        sessionId,
+        message: content,
 
         // Configure quantization
         quantization: config.quantization,
@@ -208,6 +208,12 @@ export async function streamChatMessage(
 
   // Check whether the HTTP request succeeded
   if (!response.ok) {
+
+    if (response.status === 409) {
+      throw new Error(
+        "A response is still being generated for this chat."
+      );
+    }
 
     throw new Error(
       `Streaming request failed: ${response.status}`
@@ -340,4 +346,11 @@ export async function checkBackendHealth() {
 
   // Return the backend health information
   return response.data;
+}
+
+// Clear the conversation history held by Akka
+export async function resetChatSession(
+  sessionId: string
+): Promise<void> {
+  await api.delete(`/api/v1/chat/sessions/${sessionId}`);
 }

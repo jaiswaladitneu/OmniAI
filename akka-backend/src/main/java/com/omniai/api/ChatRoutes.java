@@ -1,95 +1,99 @@
 package com.omniai.api;
-import akka.stream.javadsl.FramingTruncation;
-// Import Akka actor components
+
+import akka.NotUsed;
 import akka.actor.typed.ActorRef;
 import akka.actor.typed.ActorSystem;
 import akka.actor.typed.javadsl.AskPattern;
-
-// Import Akka HTTP components
 import akka.http.javadsl.model.ContentTypes;
 import akka.http.javadsl.model.HttpEntities;
+import akka.http.javadsl.model.StatusCode;
 import akka.http.javadsl.model.StatusCodes;
-
-// Import routing components
 import akka.http.javadsl.server.AllDirectives;
+import akka.http.javadsl.server.PathMatchers;
 import akka.http.javadsl.server.Route;
 import akka.http.javadsl.unmarshalling.Unmarshaller;
-
-// Import Akka Streams components
-import akka.stream.javadsl.Source;
 import akka.stream.javadsl.Framing;
 import akka.stream.javadsl.FramingTruncation;
 import akka.stream.javadsl.JavaFlowSupport;
-
-// Import Akka binary data representation
+import akka.stream.javadsl.Source;
 import akka.util.ByteString;
-import akka.NotUsed;
 
-// Import JSON processing components
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 
-// Import application actors
+import com.omniai.actors.ConversationActor;
 import com.omniai.actors.CoordinatorActor;
 import com.omniai.actors.InferenceActor;
 
-// Import Java utility classes
 import java.time.Duration;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
 
-
+/**
+ * Chat API. The client sends a session id and only the newest user
+ * message; the session's ConversationActor supplies the history.
+ *
+ *   POST   /api/v1/chat                       non-streaming reply
+ *   POST   /api/v1/chat/stream                NDJSON streaming reply
+ *   GET    /api/v1/chat/sessions/{sessionId}  history held by Akka
+ *   DELETE /api/v1/chat/sessions/{sessionId}  clear history
+ */
 public class ChatRoutes extends AllDirectives {
 
-    // Reference to the Akka Actor System
+    private static final Duration ASK_TIMEOUT = Duration.ofSeconds(210);
+
+    // Session ids become part of an actor name: keep them URL-safe
+    private static final Pattern SESSION_ID =
+        Pattern.compile("[A-Za-z0-9-]{1,64}");
+
+    private static final Set<String> QUANTIZATIONS =
+        Set.of("FP16", "INT8", "INT4");
+
+    private static final int MAX_MESSAGE_CHARS = 8000;
+
     private final ActorSystem<?> system;
+    private final ActorRef<CoordinatorActor.Command> coordinator;
+    private final ObjectMapper objectMapper = new ObjectMapper();
 
-    // Reference to the Coordinator Actor
-    private final ActorRef<CoordinatorActor.Command>
-            coordinator;
-
-    // JSON parser for inspecting streaming events
-    private final ObjectMapper objectMapper =
-        new ObjectMapper();
-
-    // Constructor
     public ChatRoutes(
-            ActorSystem<?> system,
-            ActorRef<CoordinatorActor.Command> coordinator
+        ActorSystem<?> system,
+        ActorRef<CoordinatorActor.Command> coordinator
     ) {
-
-        // Store actor system reference
         this.system = system;
-
-        // Store coordinator reference
         this.coordinator = coordinator;
     }
 
-    // Define all chat API endpoints
     public Route routes() {
-
         return pathPrefix("api", () ->
             pathPrefix("v1", () ->
                 pathPrefix("chat", () ->
                     concat(
-
-                        // POST /api/v1/chat
                         pathEnd(() ->
                             post(() ->
                                 entity(
                                     Unmarshaller.entityToString(),
-                                    this::handleChat
+                                    body -> handleChat(body, false)
                                 )
                             )
                         ),
-
-                        // POST /api/v1/chat/stream
                         path("stream", () ->
                             post(() ->
                                 entity(
                                     Unmarshaller.entityToString(),
-                                    this::handleStreamingChat
+                                    body -> handleChat(body, true)
+                                )
+                            )
+                        ),
+                        pathPrefix("sessions", () ->
+                            path(PathMatchers.segment(), sessionId ->
+                                concat(
+                                    get(() -> handleGetSession(sessionId)),
+                                    delete(() -> handleResetSession(sessionId))
                                 )
                             )
                         )
@@ -99,38 +103,75 @@ public class ChatRoutes extends AllDirectives {
         );
     }
 
-    // Existing non-streaming request handler
-    private Route handleChat(String requestBody) {
+    // Parsed and validated chat request
+    private record ParsedRequest(
+        String sessionId,
+        String message,
+        String quantization,
+        double temperature,
+        int maxTokens
+    ) {}
 
-        // Generate a unique request ID
+    private ParsedRequest parse(String body) {
+        try {
+            JsonNode json = objectMapper.readTree(body);
+
+            String sessionId = json.path("sessionId").asText("");
+            String message = json.path("message").asText("").trim();
+            String quantization = json.path("quantization").asText("INT4");
+            double temperature = json.path("temperature").asDouble(0.3);
+            int maxTokens = json.path("max_tokens").asInt(1024);
+
+            if (!SESSION_ID.matcher(sessionId).matches()
+                || message.isEmpty()
+                || message.length() > MAX_MESSAGE_CHARS
+                || !QUANTIZATIONS.contains(quantization)
+                || !Double.isFinite(temperature)
+                || temperature < 0 || temperature > 1
+                || maxTokens < 1 || maxTokens > 4096) {
+                return null;
+            }
+
+            return new ParsedRequest(
+                sessionId, message, quantization, temperature, maxTokens
+            );
+        } catch (Exception error) {
+            return null;
+        }
+    }
+
+    private Route handleChat(String body, boolean streaming) {
+
+        ParsedRequest request = parse(body);
+        if (request == null) {
+            return errorResponse(
+                StatusCodes.BAD_REQUEST,
+                "Invalid chat request: sessionId, message, quantization, "
+                    + "temperature (0-1) and max_tokens (1-4096) are checked"
+            );
+        }
+
         String requestId = UUID.randomUUID().toString();
 
-        // Send the request to the Coordinator Actor
-        CompletionStage<InferenceActor.Result> result =
-            AskPattern.ask(
-                coordinator,
-                replyTo ->
-                    new CoordinatorActor.GenerateResponse(
-                        requestId,
-                        requestBody,
-                        replyTo
-                    ),
+        CompletionStage<InferenceActor.Result> result = AskPattern.ask(
+            coordinator,
+            replyTo -> new CoordinatorActor.ChatMessage(
+                request.sessionId(),
+                requestId,
+                request.message(),
+                request.quantization(),
+                request.temperature(),
+                request.maxTokens(),
+                streaming,
+                replyTo
+            ),
+            ASK_TIMEOUT,
+            system.scheduler()
+        );
 
-                // Maximum waiting time
-                Duration.ofSeconds(210),
-
-                // Akka scheduler
-                system.scheduler()
-            );
-
-        // Process the asynchronous actor response
         return onSuccess(result, response -> {
 
-            // Check whether inference succeeded
-            if (response instanceof
-                InferenceActor.InferenceSuccess success) {
-
-                // Return the complete JSON response
+            if (response instanceof InferenceActor.InferenceSuccess success) {
                 return complete(
                     StatusCodes.OK,
                     HttpEntities.create(
@@ -140,198 +181,143 @@ public class ChatRoutes extends AllDirectives {
                 );
             }
 
-            // Return an error if inference failed
-            return complete(
-                StatusCodes.BAD_GATEWAY,
-                HttpEntities.create(
-                    ContentTypes.APPLICATION_JSON,
-                    """
-                    {
-                      "error": "Inference failed"
-                    }
-                    """
-                )
-            );
-        });
-    }
-
-    // NEW: Streaming request handler
-    private Route handleStreamingChat(
-        String requestBody
-    ) {
-
-        // Generate a unique streaming request ID
-        String requestId = UUID.randomUUID().toString();
-
-        // Send streaming request to Coordinator Actor
-        CompletionStage<InferenceActor.Result> result =
-            AskPattern.ask(
-                coordinator,
-                replyTo ->
-                    new CoordinatorActor
-                        .GenerateStreamingResponse(
-                            requestId,
-                            requestBody,
-                            replyTo
-                        ),
-
-                // Wait for stream initialization
-                Duration.ofSeconds(210),
-
-                // Provide the Akka scheduler
-                system.scheduler()
-            );
-
-        // Process the streaming initialization result
-        return onSuccess(result, response -> {
-
-            // Check whether streaming initialized successfully
-            if (response instanceof
-                InferenceActor.StreamingSuccess success) {
-
-                // Track whether a final done event arrives
-                AtomicBoolean doneReceived =
-                    new AtomicBoolean(false);
-
-                // Track whether an error event arrives
-                AtomicBoolean errorReceived =
-                    new AtomicBoolean(false);
-
-                // Convert Java Flow Publisher into Akka Source
-                Source<ByteString, NotUsed> source =
-                    JavaFlowSupport.Source
-                        .fromPublisher(success.publisher())
-
-                        // Convert groups of ByteBuffers
-                        // into Akka ByteString objects
-                        .map(buffers -> {
-
-                            ByteString bytes =
-                                ByteString.fromString("");
-
-                            // Process each received buffer
-                            for (var buffer : buffers) {
-
-                                bytes = bytes.concat(
-                                    ByteString.fromByteBuffer(
-                                        buffer
-                                    )
-                                );
-                            }
-
-                            return bytes;
-                        })
-
-                        // Fail if no data arrives for 180 seconds
-                        .idleTimeout(
-                            Duration.ofSeconds(180)
-                        )
-
-                        // Reconstruct complete NDJSON lines
-                        .via(
-                            Framing.delimiter(
-                                ByteString.fromString("\n"),
-
-                                // Maximum JSON line size: 1 MB
-                                1024 * 1024,
-
-                                // Reject incomplete final JSON lines
-                                FramingTruncation.DISALLOW
-                            )
-                        )
-
-                        // Ignore empty lines
-                        .filter(line ->
-                            !line.utf8String().isBlank()
-                        )
-
-                        // Inspect each complete JSON event
-                        .map(line -> {
-
-                            // Parse the NDJSON object
-                            JsonNode event =
-                                objectMapper.readTree(
-                                    line.utf8String()
-                                );
-
-                            // Retrieve the event type
-                            String type =
-                                event.path("type").asText();
-
-                            // Detect successful inference completion
-                            if ("done".equals(type)) {
-                                doneReceived.set(true);
-                            }
-
-                            // Detect inference errors
-                            if ("error".equals(type)) {
-                                errorReceived.set(true);
-                            }
-
-                            // Restore newline removed by framing
-                            return line.concat(
-                                ByteString.fromString("\n")
-                            );
-                        })
-
-                        // Observe stream termination
-                        .watchTermination(
-                            (materialized, completion) -> {
-
-                                // Execute when streaming terminates
-                                completion.whenComplete(
-                                    (done, error) -> {
-
-                                        // Success requires a done event
-                                        // and no detected errors
-                                        boolean successful =
-                                            error == null
-                                            && doneReceived.get()
-                                            && !errorReceived.get();
-
-                                        // Notify Inference Actor
-                                        success.inferenceActor()
-                                            .tell(
-                                                new InferenceActor
-                                                    .StreamFinished(
-                                                        success.requestId(),
-                                                        success.startTime(),
-                                                        successful
-                                                    )
-                                            );
-                                    }
-                                );
-
-                                return materialized;
-                            }
-                        );
-
-                // Create a streaming HTTP response
+            if (response instanceof InferenceActor.StreamingSuccess success) {
                 return complete(
                     StatusCodes.OK,
                     HttpEntities.createChunked(
-
-                        // UTF-8 streaming content
                         ContentTypes.TEXT_PLAIN_UTF8,
-
-                        // Forward data progressively
-                        source
+                        relayStream(success)
                     )
                 );
             }
 
-            // Handle streaming initialization failure
-            return complete(
+            if (response instanceof ConversationActor.Rejected rejected) {
+                return errorResponse(
+                    StatusCodes.get(rejected.statusCode()),
+                    rejected.error()
+                );
+            }
+
+            return errorResponse(
                 StatusCodes.BAD_GATEWAY,
-                HttpEntities.create(
-                    ContentTypes.APPLICATION_JSON,
-                    """
-                    {
-                      "error": "Streaming inference failed"
-                    }
-                    """
-                )
+                streaming ? "Streaming inference failed" : "Inference failed"
             );
         });
+    }
+
+    // Relay the Python NDJSON stream and report the outcome to Akka
+    private Source<ByteString, NotUsed> relayStream(
+        InferenceActor.StreamingSuccess success
+    ) {
+        AtomicBoolean doneReceived = new AtomicBoolean(false);
+        AtomicBoolean errorReceived = new AtomicBoolean(false);
+        AtomicReference<String> assistantContent = new AtomicReference<>();
+
+        return JavaFlowSupport.Source
+            .fromPublisher(success.publisher())
+            .map(buffers -> {
+                ByteString bytes = ByteString.emptyByteString();
+                for (var buffer : buffers) {
+                    bytes = bytes.concat(ByteString.fromByteBuffer(buffer));
+                }
+                return bytes;
+            })
+            .idleTimeout(Duration.ofSeconds(180))
+            .via(Framing.delimiter(
+                ByteString.fromString("\n"),
+                1024 * 1024,
+                FramingTruncation.DISALLOW
+            ))
+            .filter(line -> !line.utf8String().isBlank())
+            .map(line -> {
+                JsonNode event = objectMapper.readTree(line.utf8String());
+                String type = event.path("type").asText();
+                if ("done".equals(type)) {
+                    doneReceived.set(true);
+                    JsonNode content = event.path("message").path("content");
+                    if (content.isTextual()) {
+                        assistantContent.set(content.asText());
+                    }
+                }
+                if ("error".equals(type)) {
+                    errorReceived.set(true);
+                }
+                return line.concat(ByteString.fromString("\n"));
+            })
+            .watchTermination((materialized, completion) -> {
+                completion.whenComplete((done, error) -> {
+                    boolean successful = error == null
+                        && doneReceived.get()
+                        && !errorReceived.get();
+                    success.completionTarget().tell(
+                        new InferenceActor.StreamFinished(
+                            success.requestId(),
+                            success.startTime(),
+                            successful,
+                            assistantContent.get()
+                        )
+                    );
+                });
+                return materialized;
+            });
+    }
+
+    private Route handleGetSession(String sessionId) {
+        if (!SESSION_ID.matcher(sessionId).matches()) {
+            return errorResponse(StatusCodes.BAD_REQUEST, "Invalid session id");
+        }
+
+        CompletionStage<ConversationActor.History> result = AskPattern.ask(
+            coordinator,
+            replyTo -> new CoordinatorActor.GetSession(sessionId, replyTo),
+            Duration.ofSeconds(5),
+            system.scheduler()
+        );
+
+        return onSuccess(result, history -> {
+            try {
+                return complete(
+                    StatusCodes.OK,
+                    HttpEntities.create(
+                        ContentTypes.APPLICATION_JSON,
+                        objectMapper.writeValueAsString(history)
+                    )
+                );
+            } catch (Exception error) {
+                return errorResponse(
+                    StatusCodes.INTERNAL_SERVER_ERROR,
+                    "Cannot serialize session"
+                );
+            }
+        });
+    }
+
+    private Route handleResetSession(String sessionId) {
+        if (!SESSION_ID.matcher(sessionId).matches()) {
+            return errorResponse(StatusCodes.BAD_REQUEST, "Invalid session id");
+        }
+
+        CompletionStage<Boolean> result = AskPattern.ask(
+            coordinator,
+            replyTo -> new CoordinatorActor.ResetSession(sessionId, replyTo),
+            Duration.ofSeconds(5),
+            system.scheduler()
+        );
+
+        return onSuccess(result, cleared -> cleared
+            ? complete(StatusCodes.NO_CONTENT)
+            : errorResponse(
+                StatusCodes.CONFLICT,
+                "Cannot clear a session while a response is being generated"
+            )
+        );
+    }
+
+    private Route errorResponse(StatusCode status, String message) {
+        ObjectNode body = objectMapper.createObjectNode().put("error", message);
+        return complete(
+            status,
+            HttpEntities.create(ContentTypes.APPLICATION_JSON, body.toString())
+        );
     }
 }

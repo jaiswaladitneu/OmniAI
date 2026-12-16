@@ -55,7 +55,8 @@ public class InferenceActor {
         String requestId,
         Flow.Publisher<List<ByteBuffer>> publisher,
         long startTime,
-        ActorRef<Command> inferenceActor
+        // Receives the outcome once the HTTP route finishes relaying
+        ActorRef<StreamFinished> completionTarget
     ) implements Result {}
 
     // Internal message for completed non-streaming inference
@@ -82,7 +83,9 @@ public class InferenceActor {
     public record StreamFinished(
         String requestId,
         long startTime,
-        boolean successful
+        boolean successful,
+        // Full assistant reply from the final "done" event, if any
+        String assistantContent
     ) implements Command {}
 
     // Create the Inference Actor
@@ -340,6 +343,7 @@ public class InferenceActor {
                                 message.response().body(),
                                 message.startTime(),
                                 context.getSelf()
+                                    .<StreamFinished>narrow()
                             )
                         );
 

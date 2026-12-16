@@ -2,7 +2,7 @@
 import { useState, useRef, useEffect } from "react";
 
 // Import the streaming inference service
-import { streamChatMessage } from "../../services/chatService";
+import { streamChatMessage, resetChatSession } from "../../services/chatService";
 
 // Import playground UI components
 import ModelSelector from "../../components/playground/ModelSelector";
@@ -66,6 +66,10 @@ export default function Playground() {
   // Store inference error messages
   const [error, setError] =
     useState<string | null>(null);
+
+  // Akka stores the conversation under this id
+  const [sessionId, setSessionId] =
+    useState(() => crypto.randomUUID());
 
   // Store the active request cancellation controller
   const abortControllerRef =
@@ -165,8 +169,9 @@ export default function Playground() {
       // Start streaming inference
       const response = await streamChatMessage(
 
-        // Send conversation history
-        updatedMessages,
+        // Akka holds the history; send only the new message
+        sessionId,
+        userMessage.content,
 
         // Send selected inference configuration
         config,
@@ -310,6 +315,10 @@ export default function Playground() {
 
     // Prevent clearing during active inference
     if (isLoading) return;
+
+    // Drop the server-side history and start a new session
+    resetChatSession(sessionId).catch(() => {});
+    setSessionId(crypto.randomUUID());
 
     // Reset conversation messages
     setMessages([]);

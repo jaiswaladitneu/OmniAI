@@ -1,199 +1,167 @@
 package com.omniai.actors;
 
-// Import ActorRef to communicate with other actors
 import akka.actor.typed.ActorRef;
-
-// Import Behavior to define actor behavior
 import akka.actor.typed.Behavior;
-
-// Import Behaviors to create and configure actors
 import akka.actor.typed.javadsl.Behaviors;
 
-// Import the client for communicating with Python
 import com.omniai.services.PythonAIClient;
 
+import java.util.HashMap;
+import java.util.Map;
 
+/**
+ * Cluster-singleton entry point for chat. Owns the session registry:
+ * it spawns one ConversationActor per chat session, routes each message
+ * to the right session, and removes sessions that went idle.
+ */
 public class CoordinatorActor {
 
-    // Base interface for all Coordinator Actor commands
     public interface Command {}
 
-    // Command to check whether the Coordinator is active
     public record Ping(
         ActorRef<String> replyTo
     ) implements Command {}
 
-    // Command for non-streaming inference
-    public record GenerateResponse(
-
-        // Unique request identifier
+    // New user message for a session (streaming or not)
+    public record ChatMessage(
+        String sessionId,
         String requestId,
-
-        // JSON request body
-        String requestBody,
-
-        // Actor reference for returning the result
+        String userContent,
+        String quantization,
+        double temperature,
+        int maxTokens,
+        boolean streaming,
         ActorRef<InferenceActor.Result> replyTo
-
     ) implements Command {}
 
-    // NEW: Command for streaming inference
-    public record GenerateStreamingResponse(
-
-        // Unique streaming request identifier
-        String requestId,
-
-        // JSON request body
-        String requestBody,
-
-        // Actor reference for returning the streaming result
-        ActorRef<InferenceActor.Result> replyTo
-
+    // Clear a session's history
+    public record ResetSession(
+        String sessionId,
+        ActorRef<Boolean> replyTo
     ) implements Command {}
 
-    // Command to retrieve inference metrics
+    // Read a session's history
+    public record GetSession(
+        String sessionId,
+        ActorRef<ConversationActor.History> replyTo
+    ) implements Command {}
+
     public record GetMetrics(
         ActorRef<MetricsActor.MetricsSnapshot> replyTo
     ) implements Command {}
 
-    // Create the Coordinator Actor
+    // Sent by an idle ConversationActor asking to be stopped
+    public record PassivateSession(
+        String sessionId,
+        ActorRef<ConversationActor.Command> session
+    ) implements Command {}
+
     public static Behavior<Command> create() {
 
-        // Initialize the actor context
         return Behaviors.setup(context -> {
 
-            // Log actor initialization
             context.getLog().info(
                 "OmniAI Coordinator Actor initialized"
             );
 
-            // Retrieve application configuration
-            var config =
-                context.getSystem().settings().config();
+            var config = context.getSystem().settings().config();
 
-            // Initialize the Python HTTP client
-            PythonAIClient pythonClient =
-                new PythonAIClient(
+            PythonAIClient pythonClient = new PythonAIClient(
+                config.getString("omniai.python.base-url"),
+                config.getInt("omniai.python.timeout-seconds")
+            );
 
-                    // Retrieve Python backend URL
-                    config.getString(
-                        "omniai.python.base-url"
-                    ),
-
-                    // Retrieve configured request timeout
-                    config.getInt(
-                        "omniai.python.timeout-seconds"
-                    )
-                );
-
-            // Create the Metrics Actor as a child actor
             ActorRef<MetricsActor.Command> metricsActor =
-                context.spawn(
-                    MetricsActor.create(),
-                    "metrics-actor"
-                );
+                context.spawn(MetricsActor.create(), "metrics-actor");
 
-            // Create the Inference Actor as a child actor
             ActorRef<InferenceActor.Command> inferenceActor =
                 context.spawn(
-
-                    // Pass required dependencies
-                    InferenceActor.create(
-                        pythonClient,
-                        metricsActor
-                    ),
-
-                    // Assign a name to the actor
+                    InferenceActor.create(pythonClient, metricsActor),
                     "inference-actor"
                 );
 
-            // Define incoming message handlers
+            // Live sessions, owned exclusively by this actor
+            Map<String, ActorRef<ConversationActor.Command>> sessions =
+                new HashMap<>();
+
+            // Unique suffix so a restarted session never clashes with the
+            // name of an actor that is still stopping
+            long[] incarnation = {0};
+
+            java.util.function.Function<String, ActorRef<ConversationActor.Command>>
+                sessionFor = sessionId -> sessions.computeIfAbsent(
+                    sessionId,
+                    id -> context.spawn(
+                        ConversationActor.create(
+                            id, context.getSelf(), inferenceActor
+                        ),
+                        "conversation-" + id + "-" + (++incarnation[0])
+                    )
+                );
+
             return Behaviors.receive(Command.class)
 
-                // Handle health-check messages
                 .onMessage(Ping.class, message -> {
-
-                    // Send confirmation to the caller
-                    message.replyTo().tell(
-                        "OmniAI Coordinator is active"
-                    );
-
-                    // Preserve existing actor behavior
+                    message.replyTo().tell("OmniAI Coordinator is active");
                     return Behaviors.same();
                 })
 
-                // Handle non-streaming inference requests
-                .onMessage(
-                    GenerateResponse.class,
-                    message -> {
-
-                        // Log the incoming request
-                        context.getLog().info(
-                            "Coordinator routing request: {}",
-                            message.requestId()
-                        );
-
-                        // Forward the request to Inference Actor
-                        inferenceActor.tell(
-                            new InferenceActor.Generate(
-                                message.requestId(),
-                                message.requestBody(),
-                                message.replyTo()
-                            )
-                        );
-
-                        // Continue processing other messages
-                        return Behaviors.same();
-                    }
-                )
-
-                // NEW: Handle streaming inference requests
-                .onMessage(
-                    GenerateStreamingResponse.class,
-                    message -> {
-
-                        // Log the incoming streaming request
-                        context.getLog().info(
-                            "Coordinator routing streaming request: {}",
-                            message.requestId()
-                        );
-
-                        // Forward the streaming request
-                        // to the Inference Actor
-                        inferenceActor.tell(
-                            new InferenceActor.GenerateStream(
-
-                                // Forward the request ID
-                                message.requestId(),
-
-                                // Forward the JSON payload
-                                message.requestBody(),
-
-                                // Forward the original reply address
-                                message.replyTo()
-                            )
-                        );
-
-                        // Continue processing other messages
-                        return Behaviors.same();
-                    }
-                )
-
-                // Handle metrics retrieval requests
-                .onMessage(GetMetrics.class, message -> {
-
-                    // Forward the request to the Metrics Actor
-                    metricsActor.tell(
-                        new MetricsActor.GetMetrics(
+                .onMessage(ChatMessage.class, message -> {
+                    context.getLog().info(
+                        "Coordinator routing request {} to session {}",
+                        message.requestId(), message.sessionId()
+                    );
+                    sessionFor.apply(message.sessionId()).tell(
+                        new ConversationActor.SendMessage(
+                            message.requestId(),
+                            message.userContent(),
+                            message.quantization(),
+                            message.temperature(),
+                            message.maxTokens(),
+                            message.streaming(),
                             message.replyTo()
                         )
                     );
-
-                    // Preserve existing actor behavior
                     return Behaviors.same();
                 })
 
-                // Build the complete actor behavior
+                .onMessage(ResetSession.class, message -> {
+                    var session = sessions.get(message.sessionId());
+                    if (session == null) {
+                        // Nothing stored: already empty
+                        message.replyTo().tell(true);
+                    } else {
+                        session.tell(new ConversationActor.Reset(message.replyTo()));
+                    }
+                    return Behaviors.same();
+                })
+
+                .onMessage(GetSession.class, message -> {
+                    var session = sessions.get(message.sessionId());
+                    if (session == null) {
+                        message.replyTo().tell(new ConversationActor.History(
+                            message.sessionId(), java.util.List.of(), false
+                        ));
+                    } else {
+                        session.tell(new ConversationActor.GetHistory(message.replyTo()));
+                    }
+                    return Behaviors.same();
+                })
+
+                .onMessage(PassivateSession.class, message -> {
+                    // Only remove if the registry still points at this actor
+                    if (message.session().equals(sessions.get(message.sessionId()))) {
+                        sessions.remove(message.sessionId());
+                    }
+                    message.session().tell(ConversationActor.Stop.INSTANCE);
+                    return Behaviors.same();
+                })
+
+                .onMessage(GetMetrics.class, message -> {
+                    metricsActor.tell(new MetricsActor.GetMetrics(message.replyTo()));
+                    return Behaviors.same();
+                })
+
                 .build();
         });
     }
