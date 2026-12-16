@@ -373,6 +373,7 @@ export default function Playground() {
           messages={messages}
           onSend={handleSend}
           onClear={handleClear}
+          onStop={handleStop}
           isLoading={isLoading}
           error={error}
         />

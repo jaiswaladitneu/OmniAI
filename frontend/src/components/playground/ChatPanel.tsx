@@ -5,6 +5,7 @@ import {
   ArrowUp,
   Paperclip,
   Plus,
+  Square,
   User,
   X,
 } from "lucide-react";
@@ -18,6 +19,7 @@ interface Props {
   messages: Message[];
   onSend: (content: string, files: File[]) => void;
   onClear: () => void;
+  onStop: () => void;
   isLoading: boolean;
   error: string | null;
 }
@@ -26,6 +28,7 @@ export default function ChatPanel({
   messages,
   onSend,
   onClear,
+  onStop,
   isLoading,
   error,
 }: Props) {
@@ -219,14 +222,25 @@ export default function ChatPanel({
             Shift + Enter for a new line
           </span>
 
-          <button
-            className="send-button"
-            aria-label="Send message"
-            disabled={!input.trim()}
-            onClick={handleSend}
-          >
-            <ArrowUp size={20} />
-          </button>
+          {isLoading ? (
+            <button
+              className="send-button"
+              aria-label="Stop generation"
+              title="Stop generation"
+              onClick={onStop}
+            >
+              <Square size={16} fill="currentColor" />
+            </button>
+          ) : (
+            <button
+              className="send-button"
+              aria-label="Send message"
+              disabled={!input.trim()}
+              onClick={handleSend}
+            >
+              <ArrowUp size={20} />
+            </button>
+          )}
         </div>
       </div>
     </section>
