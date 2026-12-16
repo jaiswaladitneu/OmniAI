@@ -215,6 +215,12 @@ export async function streamChatMessage(
       );
     }
 
+    if (response.status === 503) {
+      throw new Error(
+        "The server is busy. Please try again in a moment."
+      );
+    }
+
     throw new Error(
       `Streaming request failed: ${response.status}`
     );

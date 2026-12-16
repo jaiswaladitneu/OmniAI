@@ -185,6 +185,7 @@ public class ConversationActor
                 409,
                 "A response is still being generated for this session"
             ));
+            releaseSlot(message.requestId());
             return this;
         }
 
@@ -196,6 +197,7 @@ public class ConversationActor
             message.replyTo().tell(new Rejected(
                 message.requestId(), 500, "Cannot build inference request"
             ));
+            releaseSlot(message.requestId());
             return this;
         }
 
@@ -337,6 +339,11 @@ public class ConversationActor
         return Behaviors.stopped();
     }
 
+    // Tell the coordinator this request no longer occupies an admission slot
+    private void releaseSlot(String requestId) {
+        coordinator.tell(new CoordinatorActor.TurnFinished(sessionId, requestId));
+    }
+
     private void commitTurn(String userContent, String assistantContent) {
         history.addLast(new Turn("user", userContent));
         history.addLast(new Turn("assistant", assistantContent));
@@ -348,6 +355,7 @@ public class ConversationActor
     private void finishInFlight() {
         if (inFlight != null) {
             timers.cancel(inFlight.requestId());
+            releaseSlot(inFlight.requestId());
         }
         inFlight = null;
         if (stopAfterTurn) {

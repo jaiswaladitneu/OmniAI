@@ -6,8 +6,13 @@ import akka.actor.typed.javadsl.Behaviors;
 
 import com.omniai.services.PythonAIClient;
 
+import java.time.Duration;
+import java.util.ArrayDeque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Queue;
+import java.util.Set;
 
 /**
  * Cluster-singleton entry point for chat. Owns the session registry:
@@ -46,6 +51,13 @@ public class CoordinatorActor {
         ActorRef<ConversationActor.History> replyTo
     ) implements Command {}
 
+    // Sent by a ConversationActor when a turn ends (success, failure,
+    // rejection or timeout); frees the admission slot
+    public record TurnFinished(
+        String sessionId,
+        String requestId
+    ) implements Command {}
+
     public record GetMetrics(
         ActorRef<MetricsActor.MetricsSnapshot> replyTo
     ) implements Command {}
@@ -55,6 +67,8 @@ public class CoordinatorActor {
         String sessionId,
         ActorRef<ConversationActor.Command> session
     ) implements Command {}
+
+    private record QueuedChat(ChatMessage message, long enqueuedAtNanos) {}
 
     public static Behavior<Command> create() {
 
@@ -80,6 +94,17 @@ public class CoordinatorActor {
                     "inference-actor"
                 );
 
+            var admission = config.getConfig("omniai.admission");
+            int maxConcurrent = admission.getInt("max-concurrent");
+            int maxQueue = admission.getInt("max-queue");
+            Duration maxQueueWait = admission.getDuration("max-queue-wait");
+
+            // Admission control state: requests running in Python, requests
+            // waiting for a slot, and sessions that already have either
+            Set<String> running = new HashSet<>();
+            Queue<QueuedChat> queue = new ArrayDeque<>();
+            Set<String> busySessions = new HashSet<>();
+
             // Live sessions, owned exclusively by this actor
             Map<String, ActorRef<ConversationActor.Command>> sessions =
                 new HashMap<>();
@@ -99,6 +124,30 @@ public class CoordinatorActor {
                     )
                 );
 
+            Runnable dispatchQueued = () -> {
+                while (running.size() < maxConcurrent && !queue.isEmpty()) {
+                    QueuedChat next = queue.poll();
+                    ChatMessage m = next.message();
+                    if (System.nanoTime() - next.enqueuedAtNanos()
+                            > maxQueueWait.toNanos()) {
+                        busySessions.remove(m.sessionId());
+                        m.replyTo().tell(new ConversationActor.Rejected(
+                            m.requestId(), 503,
+                            "Server is busy; request waited too long in the queue"
+                        ));
+                        continue;
+                    }
+                    running.add(m.requestId());
+                    sessionFor.apply(m.sessionId()).tell(
+                        new ConversationActor.SendMessage(
+                            m.requestId(), m.userContent(), m.quantization(),
+                            m.temperature(), m.maxTokens(), m.streaming(),
+                            m.replyTo()
+                        )
+                    );
+                }
+            };
+
             return Behaviors.receive(Command.class)
 
                 .onMessage(Ping.class, message -> {
@@ -107,21 +156,45 @@ public class CoordinatorActor {
                 })
 
                 .onMessage(ChatMessage.class, message -> {
+
+                    // One pending request per session
+                    if (busySessions.contains(message.sessionId())) {
+                        message.replyTo().tell(new ConversationActor.Rejected(
+                            message.requestId(), 409,
+                            "A response is still being generated for this session"
+                        ));
+                        return Behaviors.same();
+                    }
+
+                    // Queue is full: shed load instead of piling up
+                    if (running.size() >= maxConcurrent
+                            && queue.size() >= maxQueue) {
+                        context.getLog().warn(
+                            "Rejecting request {}: {} running, {} queued",
+                            message.requestId(), running.size(), queue.size()
+                        );
+                        message.replyTo().tell(new ConversationActor.Rejected(
+                            message.requestId(), 503,
+                            "Server is busy; please retry shortly"
+                        ));
+                        return Behaviors.same();
+                    }
+
+                    busySessions.add(message.sessionId());
+                    queue.add(new QueuedChat(message, System.nanoTime()));
                     context.getLog().info(
-                        "Coordinator routing request {} to session {}",
-                        message.requestId(), message.sessionId()
+                        "Request {} admitted for session {} ({} running, {} queued)",
+                        message.requestId(), message.sessionId(),
+                        running.size(), queue.size()
                     );
-                    sessionFor.apply(message.sessionId()).tell(
-                        new ConversationActor.SendMessage(
-                            message.requestId(),
-                            message.userContent(),
-                            message.quantization(),
-                            message.temperature(),
-                            message.maxTokens(),
-                            message.streaming(),
-                            message.replyTo()
-                        )
-                    );
+                    dispatchQueued.run();
+                    return Behaviors.same();
+                })
+
+                .onMessage(TurnFinished.class, message -> {
+                    running.remove(message.requestId());
+                    busySessions.remove(message.sessionId());
+                    dispatchQueued.run();
                     return Behaviors.same();
                 })
 
