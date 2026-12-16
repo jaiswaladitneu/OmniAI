@@ -360,3 +360,21 @@ export async function resetChatSession(
 ): Promise<void> {
   await api.delete(`/api/v1/chat/sessions/${sessionId}`);
 }
+
+
+export interface StoredChatMessage {
+  role: "user" | "assistant";
+  content: string;
+}
+
+// Read the conversation that Akka holds for a session
+export async function getChatHistory(
+  sessionId: string,
+  signal?: AbortSignal
+): Promise<StoredChatMessage[]> {
+  const response = await api.get<{
+    messages: StoredChatMessage[];
+  }>(`/api/v1/chat/sessions/${sessionId}`, { signal });
+
+  return response.data.messages;
+}

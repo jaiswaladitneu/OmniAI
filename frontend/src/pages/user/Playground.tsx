@@ -2,7 +2,11 @@
 import { useState, useRef, useEffect } from "react";
 
 // Import the streaming inference service
-import { streamChatMessage, resetChatSession } from "../../services/chatService";
+import {
+  streamChatMessage,
+  resetChatSession,
+  getChatHistory,
+} from "../../services/chatService";
 
 // Import playground UI components
 import ModelSelector from "../../components/playground/ModelSelector";
@@ -45,6 +49,29 @@ const initialMetrics: InferenceMetrics = {
 };
 
 // Define the AI Playground component
+// The session id survives navigation, so the chat can be reloaded from Akka
+const SESSION_KEY = "omniai.playground.sessionId";
+
+function loadSessionId(): string {
+  try {
+    const saved = window.sessionStorage.getItem(SESSION_KEY);
+    if (saved) return saved;
+  } catch {
+    // Storage blocked: fall back to a fresh session
+  }
+  return newSessionId();
+}
+
+function newSessionId(): string {
+  const id = crypto.randomUUID();
+  try {
+    window.sessionStorage.setItem(SESSION_KEY, id);
+  } catch {
+    // Storage blocked: the chat just won't survive navigation
+  }
+  return id;
+}
+
 export default function Playground() {
 
   // Store the selected model configuration
@@ -69,11 +96,40 @@ export default function Playground() {
 
   // Akka stores the conversation under this id
   const [sessionId, setSessionId] =
-    useState(() => crypto.randomUUID());
+    useState(loadSessionId);
 
   // Store the active request cancellation controller
   const abortControllerRef =
     useRef<AbortController | null>(null);
+
+  // Restore the conversation Akka holds for this session
+  useEffect(() => {
+    const controller = new AbortController();
+
+    getChatHistory(sessionId, controller.signal)
+      .then((stored) => {
+        if (stored.length === 0) return;
+
+        const restoredAt = new Date().toISOString();
+
+        // Only fill an empty chat: never overwrite a message sent meanwhile
+        setMessages((current) =>
+          current.length > 0
+            ? current
+            : stored.map((message) => ({
+                id: crypto.randomUUID(),
+                role: message.role,
+                content: message.content,
+                timestamp: restoredAt,
+              }))
+        );
+      })
+      .catch(() => {
+        // Backend unavailable: start with an empty chat
+      });
+
+    return () => controller.abort();
+  }, [sessionId]);
 
   // Cancel active inference when leaving the playground
   useEffect(() => {
@@ -318,7 +374,7 @@ export default function Playground() {
 
     // Drop the server-side history and start a new session
     resetChatSession(sessionId).catch(() => {});
-    setSessionId(crypto.randomUUID());
+    setSessionId(newSessionId());
 
     // Reset conversation messages
     setMessages([]);

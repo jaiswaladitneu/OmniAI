@@ -196,29 +196,38 @@ public class Main {
             benchmarkRoutes.routes()
         );
 
-        // Configure CORS for React frontend
-        Route routes = Directives.respondWithHeaders(
-            List.of(
-                RawHeader.create(
-                    "Access-Control-Allow-Origin",
-                    "http://localhost:5173"
-                ),
-                RawHeader.create(
-                    "Access-Control-Allow-Methods",
-                    "GET, POST, DELETE, OPTIONS"
-                ),
-                RawHeader.create(
-                    "Access-Control-Allow-Headers",
-                    "Content-Type, Authorization"
-                )
-            ),
-            () -> Directives.concat(
-                Directives.options(
-                    () -> Directives.complete(StatusCodes.OK)
-                ),
-                apiRoutes
-            )
+        // CORS for the React dev server: the page may be opened as
+        // localhost or 127.0.0.1, so echo back whichever origin is allowed
+        java.util.Set<String> allowedOrigins = java.util.Set.of(
+            "http://localhost:5173",
+            "http://127.0.0.1:5173"
         );
+
+        Route routes = Directives.optionalHeaderValueByName("Origin", origin -> {
+            String allowed = origin.filter(allowedOrigins::contains)
+                .orElse("http://localhost:5173");
+
+            return Directives.respondWithHeaders(
+                List.of(
+                    RawHeader.create("Access-Control-Allow-Origin", allowed),
+                    RawHeader.create("Vary", "Origin"),
+                    RawHeader.create(
+                        "Access-Control-Allow-Methods",
+                        "GET, POST, DELETE, OPTIONS"
+                    ),
+                    RawHeader.create(
+                        "Access-Control-Allow-Headers",
+                        "Content-Type, Authorization"
+                    )
+                ),
+                () -> Directives.concat(
+                    Directives.options(
+                        () -> Directives.complete(StatusCodes.OK)
+                    ),
+                    apiRoutes
+                )
+            );
+        });
 
         String host = config.getString(
             "omniai.http.host"
