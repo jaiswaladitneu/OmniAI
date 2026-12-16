@@ -41,3 +41,6 @@ logs/
 *.pth
 qdrant_storage/
 ollama_models/
+# Python coverage
+.coverage
+htmlcov/

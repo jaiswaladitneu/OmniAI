@@ -58,7 +58,8 @@ async def health():
             )
         }
 
-    except httpx.HTTPError:
+    # Network failure or a reply that is not valid JSON
+    except (httpx.HTTPError, ValueError):
 
         return JSONResponse(
             status_code=503,

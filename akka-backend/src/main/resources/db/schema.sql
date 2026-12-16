@@ -45,3 +45,13 @@ ON benchmark_runs(experiment_id);
 -- Improve historical experiment retrieval
 CREATE INDEX IF NOT EXISTS idx_experiments_created_at
 ON benchmark_experiments(created_at);
+-- Chat history owned by ConversationActor (one row per message)
+CREATE TABLE IF NOT EXISTS conversation_messages (
+    session_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    role TEXT NOT NULL
+        CHECK (role IN ('user', 'assistant')),
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (session_id, seq)
+);

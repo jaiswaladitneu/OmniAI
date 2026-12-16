@@ -22,6 +22,11 @@ import com.omniai.api.HealthRoutes;
 import com.omniai.api.MetricsRoutes;
 import com.omniai.database.DatabaseManager;
 import com.omniai.repository.BenchmarkRepository;
+import com.omniai.repository.ConversationRepository;
+import com.omniai.actors.InferenceGateActor;
+import com.omniai.api.CoordinationRoutes;
+import akka.actor.typed.SupervisorStrategy;
+import java.time.Duration;
 import com.omniai.api.ClusterRoutes;
 import com.omniai.api.BenchmarkRoutes;
 
@@ -30,6 +35,17 @@ import com.omniai.services.PythonBenchmarkClient;
 import java.util.List;
 
 public class Main {
+
+    // Singletons restart with backoff instead of stopping on a crash
+    private static <T> akka.actor.typed.Behavior<T> supervised(
+        akka.actor.typed.Behavior<T> behavior
+    ) {
+        return Behaviors.supervise(behavior).onFailure(
+            SupervisorStrategy.restartWithBackoff(
+                Duration.ofMillis(500), Duration.ofSeconds(10), 0.2
+            )
+        );
+    }
 
     public static void main(String[] args) {
 
@@ -83,11 +99,34 @@ public class Main {
         ClusterSingleton singleton =
             ClusterSingleton.get(system);
 
-        // Existing inference coordinator
+        // Conversation storage on its own single-threaded dispatcher
+        ConversationRepository conversationRepository =
+            new ConversationRepository(
+                databaseManager,
+                system.dispatchers().lookup(
+                    DispatcherSelector.fromConfig(
+                        "omniai-conversation-dispatcher"
+                    )
+                )
+            );
+
+        // Shared lease gate in front of Ollama
+        ActorRef<InferenceGateActor.Command> gate =
+            singleton.init(
+                SingletonActor.of(
+                    supervised(InferenceGateActor.create()),
+                    "omniai-inference-gate"
+                )
+            );
+
+        // Chat and insight coordinator
         ActorRef<CoordinatorActor.Command> coordinator =
             singleton.init(
                 SingletonActor.of(
-                    CoordinatorActor.create(),
+                    supervised(CoordinatorActor.create(
+                        gate,
+                        conversationRepository
+                    )),
                     "omniai-coordinator"
                 )
             );
@@ -104,10 +143,12 @@ public class Main {
             benchmarkCoordinator =
                 singleton.init(
                     SingletonActor.of(
-                        BenchmarkCoordinatorActor.create(
+                        // On restart it recovers history from SQLite
+                        supervised(BenchmarkCoordinatorActor.create(
                             benchmarkClient,
-                            benchmarkRepository
-                        ),
+                            benchmarkRepository,
+                            gate
+                        )),
                         "omniai-benchmark-coordinator"
                     )
                     // Run blocking SQLite calls on the dedicated
@@ -132,6 +173,11 @@ public class Main {
         ClusterRoutes clusterRoutes =
             new ClusterRoutes(system);
 
+        CoordinationRoutes coordinationRoutes =
+            new CoordinationRoutes(
+                system, coordinator, gate, benchmarkCoordinator
+            );
+
         // New benchmark REST routes
         BenchmarkRoutes benchmarkRoutes =
             new BenchmarkRoutes(
@@ -145,6 +191,8 @@ public class Main {
             chatRoutes.routes(),
             metricsRoutes.routes(),
             clusterRoutes.routes(),
+            coordinationRoutes.routes(),
+            new com.omniai.api.InsightRoutes(system, coordinator).routes(),
             benchmarkRoutes.routes()
         );
 

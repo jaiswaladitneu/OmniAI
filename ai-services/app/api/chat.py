@@ -77,6 +77,14 @@ async def chat(request: ChatRequest):
             )
         )
 
+    # Any other transport failure or an unreadable Ollama reply
+    except (httpx.HTTPError, ValueError, KeyError):
+        logger.exception("Inference failed")
+        raise HTTPException(
+            status_code=502,
+            detail="Inference failed."
+        )
+
 
 # New streaming chat endpoint
 @router.post("/chat/stream")

@@ -6,12 +6,15 @@ import akka.actor.typed.javadsl.AbstractBehavior;
 import akka.actor.typed.javadsl.ActorContext;
 import akka.actor.typed.javadsl.Behaviors;
 import akka.actor.typed.javadsl.Receive;
+import akka.actor.typed.javadsl.TimerScheduler;
+import akka.actor.typed.SupervisorStrategy;
 
 import com.omniai.models.BenchmarkModels.*;
 import com.omniai.repository.BenchmarkRepository;
 import com.omniai.services.PythonBenchmarkClient;
 import com.omniai.utils.BenchmarkMetricsAggregator;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 
@@ -63,6 +66,18 @@ public class BenchmarkCoordinatorActor
     ) {
     }
 
+    // Internal: answer from the inference gate
+    private record GateReply(
+        InferenceGateActor.Response response
+    ) implements Command {
+    }
+
+    // Internal: (re)request a gate lease for the current run
+    private record AcquireLease(
+        String benchmarkId
+    ) implements Command {
+    }
+
     // Internal worker response
     private record WorkerResult(
         BenchmarkWorkerActor.Result result
@@ -99,27 +114,56 @@ public class BenchmarkCoordinatorActor
 
     private boolean cancellationRequested;
 
+    private final ActorRef<InferenceGateActor.Command> gate;
+    private final ActorRef<InferenceGateActor.Response> gateAdapter;
+    private final TimerScheduler<Command> timers;
+    private final int maxRetries;
+    private final Duration retryBackoff;
+
+    // Lease requested or held for the current run (null if none)
+    private String currentLeaseId;
+    private boolean leaseHeld;
+
+    // Retries already used for the current run
+    private int currentAttempt;
+
     public static Behavior<Command> create(
         PythonBenchmarkClient pythonClient,
-        BenchmarkRepository repository
+        BenchmarkRepository repository,
+        ActorRef<InferenceGateActor.Command> gate
     ) {
 
         return Behaviors.setup(context ->
-            new BenchmarkCoordinatorActor(
-                context,
-                pythonClient,
-                repository
+            Behaviors.withTimers(timers ->
+                new BenchmarkCoordinatorActor(
+                    context,
+                    timers,
+                    pythonClient,
+                    repository,
+                    gate
+                )
             )
         );
     }
 
     private BenchmarkCoordinatorActor(
         ActorContext<Command> context,
+        TimerScheduler<Command> timers,
         PythonBenchmarkClient pythonClient,
-        BenchmarkRepository repository
+        BenchmarkRepository repository,
+        ActorRef<InferenceGateActor.Command> gate
     ) {
 
         super(context);
+        this.timers = timers;
+        this.gate = gate;
+        this.gateAdapter = context.messageAdapter(
+            InferenceGateActor.Response.class, GateReply::new
+        );
+        var benchmarkConfig = context.getSystem().settings().config()
+            .getConfig("omniai.benchmark");
+        this.maxRetries = benchmarkConfig.getInt("max-retries");
+        this.retryBackoff = benchmarkConfig.getDuration("retry-backoff");
         this.pythonClient = pythonClient;
         this.repository = repository;
         // Recover durable history before accepting commands.
@@ -144,8 +188,12 @@ public class BenchmarkCoordinatorActor
         } catch (Exception error) {
             throw new IllegalStateException("Cannot recover benchmark history", error);
         }
+        // Stateless worker: restart with backoff if it ever crashes
         worker = context.spawn(
-            BenchmarkWorkerActor.create(pythonClient),
+            Behaviors.supervise(BenchmarkWorkerActor.create(pythonClient))
+                .onFailure(SupervisorStrategy.restartWithBackoff(
+                    Duration.ofMillis(200), Duration.ofSeconds(5), 0.2
+                )),
             "benchmark-worker"
         );
 
@@ -196,6 +244,14 @@ public class BenchmarkCoordinatorActor
             .onMessage(
             ModelSizesLoaded.class,
             this::onModelSizesLoaded
+            )
+            .onMessage(
+                GateReply.class,
+                this::onGateReply
+            )
+            .onMessage(
+                AcquireLease.class,
+                this::onAcquireLease
             )
 
             .build();
@@ -424,6 +480,7 @@ public class BenchmarkCoordinatorActor
         }
 
         currentRun = pendingRuns.poll();
+        currentAttempt = 0;
 
         BenchmarkExperiment experiment =
             experiments.get(activeBenchmarkId);
@@ -434,6 +491,61 @@ public class BenchmarkCoordinatorActor
             return;
         }
 
+        requestLease();
+    }
+
+    // Each run needs exclusive access to the model: no chat traffic may
+    // overlap it, otherwise latency and throughput would be skewed
+    private void requestLease() {
+        currentLeaseId = UUID.randomUUID().toString();
+        leaseHeld = false;
+        gate.tell(new InferenceGateActor.Acquire(
+            currentLeaseId, "benchmark", true, gateAdapter
+        ));
+    }
+
+    private void releaseLease() {
+        if (currentLeaseId != null) {
+            gate.tell(new InferenceGateActor.Release(currentLeaseId));
+        }
+        currentLeaseId = null;
+        leaseHeld = false;
+    }
+
+    private Behavior<Command> onGateReply(GateReply message) {
+
+        var response = message.response();
+
+        if (activeBenchmarkId == null
+            || !response.leaseId().equals(currentLeaseId)) {
+            // Stale lease (cancelled or finished benchmark): hand it back
+            if (response instanceof InferenceGateActor.Granted) {
+                gate.tell(new InferenceGateActor.Release(response.leaseId()));
+            }
+            return this;
+        }
+
+        if (response instanceof InferenceGateActor.Rejected rejected) {
+            // Gate busy: keep the benchmark alive and ask again shortly
+            getContext().getLog().info(
+                "Benchmark {} waiting for gate: {}",
+                activeBenchmarkId, rejected.reason()
+            );
+            currentLeaseId = null;
+            timers.startSingleTimer(
+                "acquire", new AcquireLease(activeBenchmarkId), retryBackoff
+            );
+            return this;
+        }
+
+        if (cancellationRequested) {
+            releaseLease();
+            currentRun = null;
+            finishBenchmark("cancelled");
+            return this;
+        }
+
+        leaseHeld = true;
         worker.tell(
             new BenchmarkWorkerActor.ExecuteRun(
                 activeBenchmarkId,
@@ -441,6 +553,20 @@ public class BenchmarkCoordinatorActor
                 workerAdapter
             )
         );
+        return this;
+    }
+
+    private Behavior<Command> onAcquireLease(AcquireLease message) {
+        if (!message.benchmarkId().equals(activeBenchmarkId) || currentRun == null) {
+            return this;
+        }
+        if (cancellationRequested) {
+            currentRun = null;
+            finishBenchmark("cancelled");
+            return this;
+        }
+        requestLease();
+        return this;
     }
 
     // Receive completed inference result
@@ -467,6 +593,8 @@ public class BenchmarkCoordinatorActor
 
             run = success.run();
 
+            releaseLease();
+
         } else if (
             message.result() instanceof
                 BenchmarkWorkerActor.RunFailed failure
@@ -475,6 +603,21 @@ public class BenchmarkCoordinatorActor
             if (!activeBenchmarkId.equals(
                 failure.benchmarkId()
             )) {
+                return this;
+            }
+
+            releaseLease();
+
+            // Transient failure: retry the same run after a backoff
+            if (currentAttempt < maxRetries && !cancellationRequested) {
+                currentAttempt++;
+                getContext().getLog().warn(
+                    "Benchmark run failed ({}); retry {}/{} in {}",
+                    failure.error(), currentAttempt, maxRetries, retryBackoff
+                );
+                timers.startSingleTimer(
+                    "acquire", new AcquireLease(activeBenchmarkId), retryBackoff
+                );
                 return this;
             }
 
@@ -591,6 +734,9 @@ public class BenchmarkCoordinatorActor
     // Finalize experiment execution
     private void finishBenchmark(String status) {
 
+        timers.cancel("acquire");
+        releaseLease();
+
         BenchmarkExperiment experiment =
             experiments.get(activeBenchmarkId);
 
@@ -653,6 +799,8 @@ public class BenchmarkCoordinatorActor
             return true;
         } catch (Exception error) {
             getContext().getLog().error("Benchmark checkpoint failed", error);
+            timers.cancel("acquire");
+            releaseLease();
             currentRun = null;
             updateProgress(snapshot, "failed");
             BenchmarkExperiment failed = experiments.get(activeBenchmarkId);

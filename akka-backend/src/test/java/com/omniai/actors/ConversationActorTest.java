@@ -3,6 +3,8 @@ package com.omniai.actors;
 import akka.actor.testkit.typed.javadsl.ActorTestKit;
 import akka.actor.testkit.typed.javadsl.TestProbe;
 import akka.actor.typed.ActorRef;
+import com.omniai.repository.ConversationRepository;
+import com.omniai.support.TestSupport;
 import com.typesafe.config.ConfigFactory;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
@@ -14,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class ConversationActorTest {
 
     private static final ActorTestKit testKit = ActorTestKit.create(
-        ConfigFactory.parseString("""
+        com.omniai.support.TestSupport.config("""
             omniai.conversation {
                 context-window-tokens = 400
                 context-safety-tokens = 20
@@ -22,7 +24,7 @@ class ConversationActorTest {
                 idle-timeout = 30 minutes
                 in-flight-timeout = 10 seconds
             }
-            """).withFallback(ConfigFactory.load())
+            """)
     );
 
     @AfterAll
@@ -35,13 +37,109 @@ class ConversationActorTest {
         TestProbe<CoordinatorActor.Command> coordinator
     ) {}
 
+    // Synchronous executor: writes are done before the actor continues
+    private final ConversationRepository repository =
+        new ConversationRepository(TestSupport.freshDatabase(), Runnable::run);
+
     private Fixture fixture() {
+        return fixture("s-" + System.nanoTime());
+    }
+
+    private Fixture fixture(String sessionId) {
         var inference = testKit.<InferenceActor.Command>createTestProbe();
         var client = testKit.<InferenceActor.Result>createTestProbe();
         var coordinator = testKit.<CoordinatorActor.Command>createTestProbe();
         var session = testKit.spawn(ConversationActor.create(
-            "s-" + System.nanoTime(), coordinator.ref(), inference.ref()));
+            sessionId, coordinator.ref(), inference.ref(), repository));
         return new Fixture(session, inference, client, coordinator);
+    }
+
+    private ConversationActor.History history(Fixture f) {
+        var probe = testKit.<ConversationActor.History>createTestProbe();
+        f.session().tell(new ConversationActor.GetHistory(probe.ref()));
+        return probe.receiveMessage();
+    }
+
+    @Test
+    void historySurvivesARestartOfTheSessionActor() {
+        String id = "persist-" + System.nanoTime();
+        var first = fixture(id);
+        send(first, "r1", "remember 42", 50);
+        reply(first.inference().expectMessageClass(InferenceActor.Generate.class), "noted");
+        first.client().expectMessageClass(InferenceActor.InferenceSuccess.class);
+        testKit.stop(first.session());
+
+        // A brand-new actor for the same session reloads the stored turn
+        var second = fixture(id);
+        assertEquals(2, history(second).messages().size());
+        send(second, "r2", "what number?", 50);
+        var g = second.inference().expectMessageClass(InferenceActor.Generate.class);
+        assertTrue(g.requestBody().contains("remember 42"));
+    }
+
+    @Test
+    void resetClearsMemoryAndStorage() {
+        String id = "reset-" + System.nanoTime();
+        var f = fixture(id);
+        send(f, "r1", "hello", 50);
+        reply(f.inference().expectMessageClass(InferenceActor.Generate.class), "hi");
+        f.client().expectMessageClass(InferenceActor.InferenceSuccess.class);
+
+        var ok = testKit.<Boolean>createTestProbe();
+        f.session().tell(new ConversationActor.Reset(ok.ref()));
+        assertTrue(ok.receiveMessage());
+        assertEquals(0, history(f).messages().size());
+        testKit.stop(f.session());
+        assertEquals(0, history(fixture(id)).messages().size());
+    }
+
+    @Test
+    void streamingTurnIsStoredOnlyWhenTheStreamSucceeds() {
+        var f = fixture();
+        f.session().tell(new ConversationActor.SendMessage(
+            "s1", "stream me", "INT4", 0.3, 50, true, f.client().ref()));
+        var gs = f.inference().expectMessageClass(InferenceActor.GenerateStream.class);
+        gs.replyTo().tell(new InferenceActor.StreamingSuccess("s1", null, 0L,
+            testKit.<InferenceActor.StreamFinished>createTestProbe().ref()));
+        var forwarded = f.client().expectMessageClass(InferenceActor.StreamingSuccess.class);
+
+        // Session is busy until the stream reports back
+        assertTrue(history(f).busy());
+        forwarded.completionTarget().tell(
+            new InferenceActor.StreamFinished("s1", 0L, false, null));
+        f.inference().expectMessageClass(InferenceActor.StreamFinished.class);
+        assertFalse(history(f).busy());
+        assertEquals(0, history(f).messages().size());
+
+        f.session().tell(new ConversationActor.SendMessage(
+            "s2", "again", "INT4", 0.3, 50, true, f.client().ref()));
+        var gs2 = f.inference().expectMessageClass(InferenceActor.GenerateStream.class);
+        gs2.replyTo().tell(new InferenceActor.StreamingSuccess("s2", null, 0L,
+            testKit.<InferenceActor.StreamFinished>createTestProbe().ref()));
+        f.client().expectMessageClass(InferenceActor.StreamingSuccess.class).completionTarget()
+            .tell(new InferenceActor.StreamFinished("s2", 0L, true, "streamed answer"));
+        f.inference().expectMessageClass(InferenceActor.StreamFinished.class);
+        assertEquals(2, history(f).messages().size());
+    }
+
+    @Test
+    void stopsWhenTheCoordinatorPassivatesIt() {
+        var f = fixture();
+        var watcher = testKit.createTestProbe();
+        f.session().tell(ConversationActor.Stop.INSTANCE);
+        watcher.expectTerminated(f.session(), Duration.ofSeconds(3));
+    }
+
+    @Test
+    void stopIsDeferredUntilTheCurrentTurnFinishes() {
+        var f = fixture();
+        send(f, "r1", "long one", 50);
+        var g = f.inference().expectMessageClass(InferenceActor.Generate.class);
+        f.session().tell(ConversationActor.Stop.INSTANCE);
+        reply(g, "done");
+        f.client().expectMessageClass(InferenceActor.InferenceSuccess.class);
+        var watcher = testKit.createTestProbe();
+        watcher.expectTerminated(f.session(), Duration.ofSeconds(3));
     }
 
     private void send(Fixture f, String id, String text, int maxTokens) {

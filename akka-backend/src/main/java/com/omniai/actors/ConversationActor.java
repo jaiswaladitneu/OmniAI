@@ -6,12 +6,18 @@ import akka.actor.typed.javadsl.AbstractBehavior;
 import akka.actor.typed.javadsl.ActorContext;
 import akka.actor.typed.javadsl.Behaviors;
 import akka.actor.typed.javadsl.Receive;
+import akka.actor.typed.javadsl.StashBuffer;
 import akka.actor.typed.javadsl.TimerScheduler;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+
+import com.omniai.repository.ConversationRepository;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -33,6 +39,9 @@ import java.util.List;
  *    successful assistant reply; failed or cancelled turns are discarded.
  *  - Lifecycle: passivates itself after a period of inactivity, and
  *    clears a stuck in-flight turn after a safety timeout.
+ *  - Durability: history is stored in SQLite and loaded asynchronously
+ *    when the actor starts; messages arriving meanwhile are stashed. A
+ *    passivated, crashed or restarted session therefore keeps its history.
  */
 public class ConversationActor
     extends AbstractBehavior<ConversationActor.Command> {
@@ -86,6 +95,15 @@ public class ConversationActor
 
     private enum Idle implements Command { INSTANCE }
 
+    // Internal: stored history finished loading
+    private record HistoryLoaded(
+        ConversationRepository.LoadedHistory history,
+        Throwable error
+    ) implements Command {}
+
+    private static final Logger log = LoggerFactory.getLogger(ConversationActor.class);
+    private static final int STASH_CAPACITY = 100;
+
     /** Sent by the coordinator once it has stopped routing to this actor. */
     public enum Stop implements Command { INSTANCE }
 
@@ -105,6 +123,10 @@ public class ConversationActor
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     private final Deque<Turn> history = new ArrayDeque<>();
+    private final ConversationRepository repository;
+
+    // Sequence number of the next stored message
+    private long nextSeq;
 
     // Current in-flight turn (null when idle)
     private SendMessage inFlight;
@@ -115,15 +137,68 @@ public class ConversationActor
     public static Behavior<Command> create(
         String sessionId,
         ActorRef<CoordinatorActor.Command> coordinator,
-        ActorRef<InferenceActor.Command> inferenceActor
+        ActorRef<InferenceActor.Command> inferenceActor,
+        ConversationRepository repository
     ) {
         return Behaviors.setup(context ->
             Behaviors.withTimers(timers ->
-                new ConversationActor(
-                    context, timers, sessionId, coordinator, inferenceActor
-                )
+                Behaviors.withStash(STASH_CAPACITY, stash -> {
+                    int limit = context.getSystem().settings().config()
+                        .getInt("omniai.conversation.max-history-messages");
+                    context.pipeToSelf(
+                        repository.loadSession(sessionId, limit),
+                        HistoryLoaded::new
+                    );
+                    return loading(context, timers, stash, sessionId,
+                        coordinator, inferenceActor, repository);
+                })
             )
         );
+    }
+
+    // Wait for stored history before handling anything else
+    private static Behavior<Command> loading(
+        ActorContext<Command> context,
+        TimerScheduler<Command> timers,
+        StashBuffer<Command> stash,
+        String sessionId,
+        ActorRef<CoordinatorActor.Command> coordinator,
+        ActorRef<InferenceActor.Command> inferenceActor,
+        ConversationRepository repository
+    ) {
+        return Behaviors.receive(Command.class)
+            .onMessage(HistoryLoaded.class, loaded -> {
+                var actor = new ConversationActor(
+                    context, timers, sessionId, coordinator, inferenceActor, repository
+                );
+                if (loaded.error() != null) {
+                    // Keep serving the session; it just starts empty
+                    context.getLog().warn(
+                        "Cannot load history for session {}", sessionId, loaded.error()
+                    );
+                } else {
+                    actor.history.addAll(loaded.history().turns());
+                    actor.nextSeq = loaded.history().nextSeq();
+                }
+                return stash.unstashAll(actor);
+            })
+            .onAnyMessage(message -> {
+                if (stash.isFull()) {
+                    context.getLog().warn("Stash full for session {}", sessionId);
+                    if (message instanceof SendMessage send) {
+                        send.replyTo().tell(new Rejected(
+                            send.requestId(), 503, "Session is still loading"
+                        ));
+                        coordinator.tell(new CoordinatorActor.TurnFinished(
+                            sessionId, send.requestId()
+                        ));
+                    }
+                } else {
+                    stash.stash(message);
+                }
+                return Behaviors.same();
+            })
+            .build();
     }
 
     private ConversationActor(
@@ -131,9 +206,11 @@ public class ConversationActor
         TimerScheduler<Command> timers,
         String sessionId,
         ActorRef<CoordinatorActor.Command> coordinator,
-        ActorRef<InferenceActor.Command> inferenceActor
+        ActorRef<InferenceActor.Command> inferenceActor,
+        ConversationRepository repository
     ) {
         super(context);
+        this.repository = repository;
         this.timers = timers;
         this.sessionId = sessionId;
         this.coordinator = coordinator;
@@ -305,6 +382,10 @@ public class ConversationActor
             return this;
         }
         history.clear();
+        // Same single-threaded executor as appends: order is preserved
+        repository.deleteSession(sessionId).whenComplete((ok, error) -> {
+            if (error != null) log.error("Cannot delete session {}", sessionId, error);
+        });
         message.replyTo().tell(true);
         return this;
     }
@@ -347,6 +428,12 @@ public class ConversationActor
     private void commitTurn(String userContent, String assistantContent) {
         history.addLast(new Turn("user", userContent));
         history.addLast(new Turn("assistant", assistantContent));
+        long seq = nextSeq;
+        nextSeq += 2;
+        repository.appendTurn(sessionId, seq, userContent, assistantContent)
+            .whenComplete((ok, error) -> {
+                if (error != null) log.error("Cannot store turn for {}", sessionId, error);
+            });
         while (history.size() > maxHistoryMessages) {
             history.removeFirst();
         }

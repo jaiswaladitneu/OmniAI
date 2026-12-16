@@ -29,15 +29,17 @@ class CoordinatorAdmissionTest {
         python.setExecutor(java.util.concurrent.Executors.newCachedThreadPool());
         python.start();
 
-        ActorTestKit testKit = ActorTestKit.create(ConfigFactory.parseString("""
+        ActorTestKit testKit = ActorTestKit.create(com.omniai.support.TestSupport.config("""
             omniai.python.base-url = "http://127.0.0.1:%d"
             omniai.python.timeout-seconds = 30
-            omniai.admission { max-concurrent = 1, max-queue = 1, max-queue-wait = 30 seconds }
-            """.formatted(python.getAddress().getPort()))
-            .withFallback(ConfigFactory.load()));
+            omniai.gate { permits = 1, max-queue = 1, max-queue-wait = 30 seconds, lease-timeout = 60 seconds }
+            """.formatted(python.getAddress().getPort())));
 
         try {
-            var coordinator = testKit.spawn(CoordinatorActor.create());
+            var gate = testKit.spawn(InferenceGateActor.create());
+            var repository = new com.omniai.repository.ConversationRepository(
+                com.omniai.support.TestSupport.freshDatabase(), Runnable::run);
+            var coordinator = testKit.spawn(CoordinatorActor.create(gate, repository));
             TestProbe<InferenceActor.Result> a = testKit.createTestProbe();
             TestProbe<InferenceActor.Result> b = testKit.createTestProbe();
             TestProbe<InferenceActor.Result> c = testKit.createTestProbe();
