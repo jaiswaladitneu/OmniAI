@@ -1,8 +1,8 @@
 // Import React state management
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 // Import icons
-import { FlaskConical, Play, Plus, Trash2 } from "lucide-react";
+import { FlaskConical, Play, Plus, RotateCcw, Trash2 } from "lucide-react";
 
 // Import benchmark configuration type
 import type { BenchmarkConfig } from "../../types/benchmark";
@@ -41,6 +41,50 @@ const initialConfig: BenchmarkConfig = {
   maxTokens: 256,
 };
 
+// Versioned browser storage key for benchmark preferences
+const STORAGE_KEY = "omniai.benchmark.config.v1";
+
+// Restore saved configuration, falling back safely to defaults.
+// Empty names, blank prompts and empty model selections are valid drafts.
+function loadConfig(): BenchmarkConfig {
+  try {
+    const saved = window.localStorage.getItem(STORAGE_KEY);
+    if (!saved) return initialConfig;
+
+    const value = JSON.parse(saved) as Partial<BenchmarkConfig> | null;
+    if (!value || typeof value !== "object") return initialConfig;
+
+    return {
+      name: typeof value.name === "string" ? value.name : initialConfig.name,
+      quantizations:
+        Array.isArray(value.quantizations) &&
+        value.quantizations.every((item) => availableQuantizations.includes(item)) &&
+        new Set(value.quantizations).size === value.quantizations.length
+          ? value.quantizations
+          : initialConfig.quantizations,
+      prompts:
+        Array.isArray(value.prompts) &&
+        value.prompts.length >= 1 && value.prompts.length <= 10 &&
+        value.prompts.every((item) => typeof item === "string")
+          ? value.prompts
+          : initialConfig.prompts,
+      // Preserve finite numeric drafts; handleStart still validates their ranges.
+      repetitions: typeof value.repetitions === "number" && Number.isFinite(value.repetitions)
+        ? value.repetitions : initialConfig.repetitions,
+      warmupRuns: typeof value.warmupRuns === "number" && Number.isFinite(value.warmupRuns)
+        ? value.warmupRuns : initialConfig.warmupRuns,
+      temperature: typeof value.temperature === "number" && Number.isFinite(value.temperature) &&
+        value.temperature >= 0 && value.temperature <= 1
+        ? value.temperature : initialConfig.temperature,
+      maxTokens: typeof value.maxTokens === "number" &&
+        [64, 128, 256, 512, 1024, 2048, 4096].includes(value.maxTokens)
+        ? value.maxTokens : initialConfig.maxTokens,
+    };
+  } catch {
+    return initialConfig;
+  }
+}
+
 // Define the benchmark configuration component
 export default function BenchmarkConfiguration({
   onStart,
@@ -49,11 +93,27 @@ export default function BenchmarkConfiguration({
 
   // Store benchmark configuration
   const [config, setConfig] =
-    useState<BenchmarkConfig>(initialConfig);
+    useState<BenchmarkConfig>(loadConfig);
 
   // Store validation errors
   const [error, setError] =
     useState<string | null>(null);
+
+  // Save the current draft whenever configuration changes.
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
+    } catch {
+      // Storage may be blocked or full; keep the form usable.
+    }
+  }, [config]);
+
+  // Restore defaults; the effect also persists the reset configuration.
+  const resetConfig = () => {
+    if (isRunning) return;
+    setConfig(initialConfig);
+    setError(null);
+  };
 
   // Update an individual configuration property
   const updateConfig = <K extends keyof BenchmarkConfig,>(
@@ -479,6 +539,17 @@ export default function BenchmarkConfiguration({
           {error}
         </div>
       )}
+
+      {/* Reset saved configuration using the existing secondary button style */}
+      <button
+        type="button"
+        className="benchmark-add-button"
+        disabled={isRunning}
+        onClick={resetConfig}
+      >
+        <RotateCcw size={16} />
+        Reset to Defaults
+      </button>
 
       {/* Start benchmark button */}
       <button
