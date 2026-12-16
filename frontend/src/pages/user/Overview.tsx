@@ -1,55 +1,43 @@
 import { Link } from "react-router-dom";
 import {
   MessageSquare,
-  FileSearch,
   Database,
-  Search,
-  Bot,
-  Workflow,
+  FlaskConical,
+  Network,
 } from "lucide-react";
 
 const features = [
   {
     title: "AI Playground",
     description:
-      "Interact with LLMs and explore different model configurations.",
+      "Streaming chat with Qwen2.5. Akka keeps each session's history, " +
+      "fits it to the context window and admits requests through the inference gate.",
     icon: MessageSquare,
     path: "/playground",
   },
   {
-    title: "Document Intelligence",
-    description:
-      "Upload, summarize and analyze enterprise documents.",
-    icon: FileSearch,
-    path: "/documents",
-  },
-  {
     title: "Data Analysis",
     description:
-      "Explore datasets and generate intelligent insights.",
+      "Upload CSV or Excel files, explore statistics and charts, and ask " +
+      "the LLM questions answered from the dataset's summary statistics.",
     icon: Database,
     path: "/data-analysis",
   },
   {
-    title: "Deep Research",
+    title: "Quantization Experiments",
     description:
-      "Perform multi-step research with supporting evidence.",
-    icon: Search,
-    path: "/research",
+      "Benchmark FP16, INT8 and INT4 models. Akka plans and runs every " +
+      "inference with exclusive gate access, retries failures and persists results.",
+    icon: FlaskConical,
+    path: "/admin/experiments",
   },
   {
-    title: "AI Agents",
+    title: "Akka Cluster",
     description:
-      "Build specialized agents for your business requirements.",
-    icon: Bot,
-    path: "/agents",
-  },
-  {
-    title: "Workflows",
-    description:
-      "Automate complex tasks using coordinated AI agents.",
-    icon: Workflow,
-    path: "/workflows",
+      "Live view of the singleton coordinators, gate leases, queue and " +
+      "inference metrics.",
+    icon: Network,
+    path: "/admin/cluster",
   },
 ];
 

@@ -652,3 +652,106 @@
     flex-wrap: wrap;
   }
 }
+/* ==============================
+   Live Coordination
+================================= */
+
+.coordination-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  gap: 16px;
+}
+
+.coordination-details {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.lease-list {
+  padding: 16px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+}
+
+.lease-list h4 {
+  margin: 0 0 10px;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.lease-list > small {
+  color: var(--text-secondary);
+}
+
+.lease-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  margin-top: 6px;
+  border-radius: 8px;
+  font-size: 13px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+}
+
+.lease-item small {
+  margin-left: auto;
+  color: var(--text-secondary);
+}
+
+.lease-benchmark { border-left: 3px solid var(--warning); }
+.lease-chat { border-left: 3px solid var(--accent); }
+.lease-insight { border-left: 3px solid var(--success); }
+
+.gate-node.gate-exclusive {
+  border-color: var(--warning);
+}
+
+.gate-slots {
+  display: flex;
+  gap: 6px;
+}
+
+.gate-slot {
+  width: 28px;
+  height: 10px;
+  border-radius: 4px;
+  background: var(--border-color);
+}
+
+.gate-slot.slot-used { background: var(--accent); }
+.gate-slot.slot-exclusive { background: var(--warning); }
+
+.gate-counters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.gate-counters div {
+  display: flex;
+  flex-direction: column;
+  padding: 12px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+}
+
+.gate-counters strong {
+  font-size: 20px;
+  color: var(--text-primary);
+}
+
+.gate-counters small {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 900px) {
+  .coordination-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

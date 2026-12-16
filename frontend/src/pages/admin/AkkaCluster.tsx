@@ -9,7 +9,7 @@ import {
 
 import ClusterOverview from "../../components/cluster/ClusterOverview";
 import InferenceStats from "../../components/cluster/InferenceStats";
-import ActorTopology from "../../components/cluster/ActorTopology";
+import CoordinationPanel from "../../components/cluster/CoordinationPanel";
 import ClusterMembers from "../../components/cluster/ClusterMembers";
 import PerformanceCharts from "../../components/cluster/PerformanceCharts";
 
@@ -262,7 +262,7 @@ export default function AkkaCluster() {
             history={history}
           />
 
-          <ActorTopology />
+          <CoordinationPanel />
 
           <ClusterMembers
             cluster={dashboard.cluster}

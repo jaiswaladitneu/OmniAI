@@ -1,5 +1,4 @@
 import Playground from "./pages/user/Playground";
-import Documents from "./pages/user/Documents";
 import DataAnalysis from "./pages/user/DataAnalysis";
 import AkkaCluster from "./pages/admin/AkkaCluster";
 import Experiments from "./pages/admin/Experiments";
@@ -12,7 +11,6 @@ import {
 
 import DashboardLayout from "./layouts/DashboardLayout";
 import Overview from "./pages/user/Overview";
-import Dashboard from "./pages/admin/Dashboard";
 
 import {
   userNavigation,
@@ -60,11 +58,6 @@ export default function App() {
           />
 
           <Route
-            path="/documents"
-            element={<Documents />}
-          />
-
-          <Route
             path="/data-analysis"
             element={<DataAnalysis />}
           />
@@ -72,7 +65,7 @@ export default function App() {
           {/* Admin routes */}
           <Route
             path="/admin"
-            element={<Dashboard />}
+            element={<AkkaCluster />}
           />
 
           <Route

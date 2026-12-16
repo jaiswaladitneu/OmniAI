@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 
 import type { Dataset } from "../../types/dataset";
+import { askDatasetQuestion } from "../../services/insightService";
 
 import {
   calculateStatistics,
@@ -24,6 +25,9 @@ export default function AIInsights({
 }: Props) {
   const [question, setQuestion] = useState("");
   const [response, setResponse] = useState("");
+  const [isAsking, setIsAsking] = useState(false);
+  const [askError, setAskError] = useState<string | null>(null);
+  const [latencyMs, setLatencyMs] = useState<number | null>(null);
 
   const statistics = calculateStatistics(dataset);
 
@@ -77,14 +81,26 @@ export default function AIInsights({
     "Suggest data preprocessing techniques",
   ];
 
-  const handleQuestion = () => {
-    if (!question.trim()) return;
+  // Akka builds the prompt from these statistics and runs it on the LLM
+  const handleQuestion = async () => {
+    if (!question.trim() || isAsking) return;
 
-    setResponse(
-      "Your question is ready for processing. " +
-      "LLM-powered analysis will be available after " +
-      "connecting the Akka backend and Python AI services."
-    );
+    setIsAsking(true);
+    setAskError(null);
+    setResponse("");
+    setLatencyMs(null);
+
+    try {
+      const result = await askDatasetQuestion(dataset, question.trim());
+      setResponse(result.answer);
+      setLatencyMs(result.latencyMs);
+    } catch (error) {
+      setAskError(
+        error instanceof Error ? error.message : "Unable to answer."
+      );
+    } finally {
+      setIsAsking(false);
+    }
   };
 
   return (
@@ -158,22 +174,37 @@ export default function AIInsights({
           />
 
           <button
-            disabled={!question.trim()}
+            disabled={!question.trim() || isAsking}
             onClick={handleQuestion}
           >
             <Send size={18} />
           </button>
         </div>
 
+        {isAsking && (
+          <div className="insights-response">
+            <Sparkles size={18} />
+            <p>Analysing the dataset statistics…</p>
+          </div>
+        )}
+
+        {askError && (
+          <div className="insights-response insights-error">
+            <p>{askError}</p>
+          </div>
+        )}
+
         {response && (
           <div className="insights-response">
             <Sparkles size={18} />
-            <p>{response}</p>
+            <p style={{ whiteSpace: "pre-wrap" }}>{response}</p>
           </div>
         )}
 
         <span className="dataset-preview-caption">
-          LLM backend integration pending.
+          Answered by Qwen2.5 through the Akka inference gate
+          {latencyMs !== null ? ` in ${(latencyMs / 1000).toFixed(1)} s` : ""}.
+          Only summary statistics are sent, not raw rows.
         </span>
       </div>
     </div>
