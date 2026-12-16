@@ -69,7 +69,9 @@ ollama pull qwen2.5:1.5b-instruct-fp16        # FP16
 
 ## Run
 
-Start the services in this order, each in its own terminal:
+**Quick start:** `./start.sh` starts everything and waits until it's ready. `./stop.sh` stops it, and `./restart-akka.sh` restarts only the backend. For a presentation, follow [docs/PRESENTATION_RUNBOOK.md](docs/PRESENTATION_RUNBOOK.md).
+
+**Manual start:** start the services in this order, each in its own terminal:
 
 ```bash
 # 1. Ollama
